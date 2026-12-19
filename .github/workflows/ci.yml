@@ -1,0 +1,77 @@
+name: AuSight AI CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-compile-type:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Compile check
+        run: python -m compileall -q .
+      - name: Ruff lint
+        run: ruff check .
+      - name: Mypy check
+        run: mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_integrity_gate.py feed_health.py
+      - name: Dependency audit
+        run: python scripts/dependency_audit.py
+
+  test-suite:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11"]
+    services:
+      timescaledb:
+        image: timescale/timescaledb:latest-pg15
+        env:
+          POSTGRES_USER: ausight
+          POSTGRES_PASSWORD: ausight_test_password
+          POSTGRES_DB: ausight_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run unit, integration, and ML tests
+        env:
+          DATABASE_URL: postgresql://ausight:ausight_test_password@localhost:5432/ausight_test
+        run: pytest -m "not smoke" --timeout=180
+      - name: Run CLI and API smoke tests
+        run: pytest -m smoke
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t ausight-ai:ci .

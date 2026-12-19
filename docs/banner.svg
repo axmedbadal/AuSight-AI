@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220">
+  <rect width="960" height="220" rx="14" fill="#0c1118" />
+  <rect x="2" y="2" width="956" height="216" rx="12" fill="none" stroke="#243040" stroke-width="2" />
+  <circle cx="95" cy="110" r="46" fill="#f0b90b" opacity="0.16" />
+  <circle cx="95" cy="110" r="30" fill="none" stroke="#f0b90b" stroke-width="3" />
+  <text x="95" y="118" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700" fill="#f0b90b">Au</text>
+  <text x="165" y="95" font-family="Segoe UI, Arial, sans-serif" font-size="42" font-weight="700" fill="#e6edf3">AuSight AI</text>
+  <text x="165" y="130" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#8b949e">A council of 15 AI agents debates every forex &amp; gold signal.</text>
+  <text x="165" y="165" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0b90b">XAU_USD  •  EUR_USD  •  GBP_USD  •  USD_JPY  •  AUD_USD  |  PAPER TRADING ONLY</text>
+</svg>

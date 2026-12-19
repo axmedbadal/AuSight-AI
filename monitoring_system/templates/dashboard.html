@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuSight AI — Research Desk Dashboard</title>
+  <link rel="stylesheet" href="/static/css/dashboard.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>AuSight AI</strong>
+      <span class="badge-paper">PAPER MODE ONLY</span>
+    </div>
+    <div id="session-banner" class="session-banner">Session: Loading...</div>
+    <div class="actions">
+      <select id="symbol-select">
+        {% for sym in universe %}
+        <option value="{{ sym }}">{{ sym }}</option>
+        {% endfor %}
+      </select>
+      <button id="btn-run-cycle" class="btn-primary">Run Analysis Cycle</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-view="live">Live</button>
+    <button class="tab" data-view="trading">Trading</button>
+    <button class="tab" data-view="forensics">Forensics</button>
+    <button class="tab" data-view="backtest">Backtest</button>
+    <button class="tab" data-view="intelligence">Intelligence</button>
+    <button class="tab" data-view="agents">Agents</button>
+    <button class="tab" data-view="validation">Validation</button>
+    <button class="tab" data-view="reports">Reports</button>
+    <button class="tab" data-view="settings">Settings</button>
+  </nav>
+
+  <main class="content">
+    <section id="view-live" class="view active">
+      <div class="kpi-grid">
+        <div class="kpi"><span class="label">Paper Equity</span><strong id="kpi-equity">$100,000.00</strong></div>
+        <div class="kpi"><span class="label">Realized PnL</span><strong id="kpi-pnl">$0.00</strong></div>
+        <div class="kpi"><span class="label">DXY / VIX / US10Y</span><strong id="kpi-macro">--</strong></div>
+        <div class="kpi"><span class="label">Active Session</span><strong id="kpi-session">--</strong></div>
+      </div>
+      <div class="panel">
+        <h2>Recent Council Signals</h2>
+        <table class="data-table">
+          <thead><tr><th>Time</th><th>Symbol</th><th>Dir</th><th>Conf</th><th>Regime</th><th>Gate</th><th>Reasons</th></tr></thead>
+          <tbody id="signals-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="view-trading" class="view">
+      <div class="panel">
+        <h2>Simulated Paper Positions &amp; Trade History</h2>
+        <table class="data-table">
+          <thead><tr><th>Trade ID</th><th>Symbol</th><th>Dir</th><th>Lots</th><th>Entry</th><th>Net PnL</th><th>Status</th></tr></thead>
+          <tbody id="trades-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="view-forensics" class="view">
+      <div class="panel">
+        <h2>Signal Integrity Gate &amp; Risk Forensics (Audit Trail)</h2>
+        <table class="data-table">
+          <thead><tr><th>Time</th><th>Symbol</th><th>Stage</th><th>Decision</th><th>Reasons</th></tr></thead>
+          <tbody id="forensics-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="view-backtest" class="view">
+      <div class="panel">
+        <h2>Run Strategy Backtest</h2>
+        <div class="inline-form">
+          <select id="bt-symbol">
+            {% for sym in universe %}
+            <option value="{{ sym }}">{{ sym }}</option>
+            {% endfor %}
+          </select>
+          <select id="bt-strategy">
+            <option value="sma">SMAStrategy</option>
+            <option value="rsi">RSIStrategy</option>
+            <option value="macd">MACDStrategy</option>
+          </select>
+          <button id="btn-run-backtest" class="btn-primary">Run Backtest</button>
+        </div>
+        <pre id="backtest-output" class="code-box">Click "Run Backtest" to compute all 16 FX performance metrics.</pre>
+      </div>
+    </section>
+
+    <section id="view-intelligence" class="view">
+      <div class="panel">
+        <h2>ML Stack, HMM Regimes &amp; SHAP Attributions</h2>
+        <p>PyTorch (LSTM/GRU/BiLSTM/Attention) + XGBoost + TabNet Ridge stack, 95% split conformal intervals, and TreeExplainer attributions.</p>
+        <div id="intelligence-summary" class="code-box">No active inference snapshot yet. Run an analysis cycle.</div>
+      </div>
+    </section>
+
+    <section id="view-agents" class="view">
+      <div class="panel">
+        <h2>Council of 15 Agents (4 Committees)</h2>
+        <table class="data-table">
+          <thead><tr><th>Agent</th><th>Committee</th><th>Total</th><th>Passed</th><th>Pass Rate</th><th>Status</th></tr></thead>
+          <tbody id="agents-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="view-validation" class="view">
+      <div class="panel">
+        <h2>Walk-Forward &amp; Leakage Checklist</h2>
+        <ul class="checklist">
+          <li>Chronological splits only — zero random shuffling on time series</li>
+          <li>StandardScaler fitted strictly on training fold</li>
+          <li>Horizon embargo applied between train and validation folds</li>
+          <li>Fail-closed 8-check SignalIntegrityGate active</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="view-reports" class="view">
+      <div class="panel">
+        <h2>Saved Backtest &amp; Research Reports</h2>
+        <pre id="reports-box" class="code-box">Loading...</pre>
+      </div>
+    </section>
+
+    <section id="view-settings" class="view">
+      <div class="panel">
+        <h2>Platform Configuration (Sanitized)</h2>
+        <pre id="settings-box" class="code-box">Loading...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/js/dashboard.js"></script>
+</body>
+</html>

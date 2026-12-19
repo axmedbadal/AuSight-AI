@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuSight AI — Multi-Agent Forex &amp; Gold Research Platform</title>
+  <link rel="stylesheet" href="/static/css/dashboard.css" />
+</head>
+<body class="landing-body">
+  <main class="landing-card">
+    <div class="badge">PAPER TRADING ONLY • NO REAL-MONEY EXECUTION</div>
+    <h1>AuSight AI</h1>
+    <p class="tagline">A council of 15 AI agents debates every forex &amp; gold signal.</p>
+    <div class="universe-pills">
+      {% for sym in universe %}
+      <span class="pill">{{ sym }}</span>
+      {% endfor %}
+    </div>
+    <p class="desc">
+      24/5 session-aware FX &amp; XAUUSD research desk with fail-closed signal integrity gate,
+      XGBoost meta-labeler, pip-aware Kelly sizing, and auditable forensics.
+    </p>
+    <a class="btn-primary" href="/dashboard">Open Research Dashboard</a>
+  </main>
+</body>
+</html>

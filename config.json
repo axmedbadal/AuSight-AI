@@ -1,0 +1,117 @@
+{
+  "newsapi_key": "your_newsapi_key_here",
+  "oanda_api_key": "",
+  "oanda_account_id": "",
+  "twelvedata_api_key": "",
+  "alphavantage_api_key": "",
+  "data_dir": "data",
+  "logs_dir": "logs",
+  "models_dir": "models",
+  "output_dir": "output",
+  "log_level": "INFO",
+  "max_concurrent_requests": 5,
+  "retry_attempts": 3,
+  "database": {
+    "backend": "timescaledb",
+    "database_url": "",
+    "db_path": "data/monitoring.db",
+    "pool_min_size": 5,
+    "pool_max_size": 20
+  },
+  "fx_universe": ["XAU_USD", "EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD"],
+  "timeframes": ["5m", "15m", "1h", "4h", "1d"],
+  "default_timeframe": "15m",
+  "mtf_alignment_required": true,
+  "mtf_min_agreement": 2,
+  "signal_timeframe": "5m",
+  "min_confidence": 0.5,
+  "data_source_priority": ["oanda", "twelvedata", "yahoo", "alpha_vantage"],
+  "pip_definitions": {
+    "XAU_USD": { "pip_size": 0.1,    "pip_value_usd_per_lot": 10.0, "lot_size": 100,    "default_spread_pips": 2.0 },
+    "EUR_USD": { "pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000, "default_spread_pips": 0.8 },
+    "GBP_USD": { "pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000, "default_spread_pips": 1.2 },
+    "USD_JPY": { "pip_size": 0.01,   "pip_value_usd_per_lot": 9.09, "lot_size": 100000, "default_spread_pips": 1.0 },
+    "AUD_USD": { "pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000, "default_spread_pips": 1.1 }
+  },
+  "sessions": {
+    "asian_start_utc": "00:00",
+    "asian_end_utc": "09:00",
+    "london_start_utc": "08:00",
+    "london_end_utc": "17:00",
+    "ny_start_utc": "13:00",
+    "ny_end_utc": "22:00",
+    "overlap_start_utc": "13:00",
+    "overlap_end_utc": "17:00",
+    "friday_close_utc": "21:00",
+    "sunday_open_utc": "22:00"
+  },
+  "economic_events": {
+    "blackout_minutes_before": 30,
+    "blackout_minutes_after": 30,
+    "high_impact_sources": ["forex_factory", "trading_economics"]
+  },
+  "risk_management": {
+    "kelly_fraction": 0.5,
+    "max_risk_per_trade_pct": 0.02,
+    "stop_loss_pips": { "XAU_USD": 200, "EUR_USD": 30, "GBP_USD": 40, "USD_JPY": 30, "AUD_USD": 30 },
+    "take_profit_pips": { "XAU_USD": 400, "EUR_USD": 60, "GBP_USD": 80, "USD_JPY": 60, "AUD_USD": 60 },
+    "leverage_cap": 30
+  },
+  "circuit_breakers": {
+    "consecutive_losses_halt": 5,
+    "daily_loss_halt_pct": 0.03,
+    "news_event_blackout_minutes": 30,
+    "weekend_gap_protection": true
+  },
+  "agent_auto_disable": {
+    "enabled": true,
+    "evaluation_interval_days": 7,
+    "min_wr_threshold": 0.68
+  },
+  "pair_strategy_boosts": {
+    "XAU_USD": { "MomentumAgent": 1.4, "PairsTradingAgent": { "enabled": true, "pairs": ["USD_JPY", "AUD_USD"] } },
+    "EUR_USD": { "MeanReversionAgent": 1.3, "SeasonalityAgent": 1.2, "PairsTradingAgent": { "enabled": true, "pair": "GBP_USD" } },
+    "GBP_USD": { "VolBreakoutAgent": 1.3, "PairsTradingAgent": { "enabled": true, "pair": "EUR_USD" } },
+    "USD_JPY": { "MomentumAgent": 1.2, "PairsTradingAgent": { "enabled": true, "pair": "XAU_USD" } },
+    "AUD_USD": { "SeasonalityAgent": 1.4, "PairsTradingAgent": { "enabled": true, "pair": "XAU_USD" } }
+  },
+  "sentiment_providers": {
+    "forex_factory_calendar": { "enabled": true, "priority": 1, "timeout": 15 },
+    "dailyfx_rss": { "enabled": true, "priority": 1, "timeout": 15 },
+    "fxstreet_rss": { "enabled": true, "priority": 2, "timeout": 15 },
+    "investing_rss": { "enabled": true, "priority": 2, "timeout": 15 },
+    "newsapi": { "enabled": false, "api_key": "", "priority": 3, "timeout": 15 }
+  },
+  "macro_indicators": {
+    "dxy_ticker": "DX-Y.NYB",
+    "treasury_10y_ticker": "^TNX",
+    "vix_ticker": "^VIX",
+    "sp500_ticker": "^GSPC",
+    "refresh_interval_minutes": 60
+  },
+  "win_definition": {
+    "max_holding_candles": 24,
+    "expired_trades_count_as": "loss",
+    "include_fees": true,
+    "include_slippage": true,
+    "include_partial_fills": true
+  },
+  "meta_labeler": { "walk_forward_rounds": 30 },
+  "model_type": "lstm",
+  "sequence_length": 60,
+  "prediction_horizon": 24,
+  "initial_capital": 100000.0,
+  "max_position_size": 0.05,
+  "max_drawdown": 0.15,
+  "var_threshold": 0.05,
+  "monitoring_interval": 30,
+  "batch_size": 32,
+  "cache_enabled": true,
+  "use_calibrated_confidence": true,
+  "base_bps": 1.0,
+  "impact_factor_bps_per_percent": 5.0,
+  "commission_bps": 0.2,
+  "trail_activation_pct": 0.004,
+  "trail_distance_pct": 0.007,
+  "max_hold_minutes": 240
+}

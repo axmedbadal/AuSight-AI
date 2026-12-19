@@ -1,0 +1,47 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime data, logs, models & outputs
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+logs/
+models/*.pt
+models/*.pth
+models/*.pkl
+models/*.joblib
+models/*.json
+output/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Runtime SQLite artifacts anywhere
+*.db
+*.db-wal
+*.db-shm

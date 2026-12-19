@@ -1,0 +1,41 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    container_name: ausight_timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ausight}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ausight_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ausight}
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ausight} -d ${POSTGRES_DB:-ausight}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ausight-ai:
+    build: .
+    container_name: ausight_ai
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DB_BACKEND: timescaledb
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ausight}:${POSTGRES_PASSWORD:-ausight_dev_password}@timescaledb:5432/${POSTGRES_DB:-ausight}
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./models:/app/models
+      - ./output:/app/output
+
+volumes:
+  timescaledb_data:

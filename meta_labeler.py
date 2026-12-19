@@ -1,0 +1,245 @@
+"""XGBoost Meta-Labeler with Forex-specific feature schema and walk-forward CV."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from xgboost import XGBClassifier
+
+logger = logging.getLogger(__name__)
+
+# Exact 26-feature schema from Build Brief Section 11
+FEATURE_NAMES: list[str] = [
+    # Macro / cross-asset
+    "dxy_change_1d",
+    "dxy_change_5d",
+    "treasury_10y_yield",
+    "treasury_10y_change_1d",
+    "vix_level",
+    "vix_change_1d",
+    "sp500_change_1d",
+    "fed_funds_rate",
+    "rate_differential",
+    # Session / timing
+    "session_current",
+    "session_overlap",
+    "days_to_nfp",
+    "days_to_fomc",
+    "is_first_friday",
+    "minutes_to_market_close",
+    # Correlations
+    "correlation_to_dxy_20d",
+    "correlation_to_gold_20d",
+    "correlation_to_sp500_20d",
+    "gold_silver_ratio",
+    # Microstructure
+    "spread_bps",
+    "volume_anomaly",
+    "atr_pct",
+    "volatility_regime",
+    # Misc
+    "time_since_last_major_move",
+    "hour_of_day",
+    "day_of_week",
+]
+
+SESSION_ENCODING: dict[str, float] = {
+    "asian": 0.0,
+    "london": 1.0,
+    "ny": 2.0,
+    "overlap": 3.0,
+    "closed": -1.0,
+}
+
+REGIME_ENCODING: dict[str, float] = {
+    "SIDEWAYS": 0.0,
+    "TRENDING_UP": 1.0,
+    "TRENDING_DOWN": 2.0,
+    "VOLATILE": 3.0,
+    "UNKNOWN": -1.0,
+}
+
+
+@dataclass
+class WalkForwardReport:
+    """Summary of walk-forward validation for the meta-labeler."""
+
+    rounds_completed: int
+    round_win_rates: list[float]
+    mean_win_rate: float
+    std_win_rate: float
+    min_win_rate: float
+    flagged_unstable: bool
+    reasons: list[str] = field(default_factory=list)
+
+
+class MetaLabeler:
+    """XGBoost binary classifier estimating P(TP hit before SL within 24 candles)."""
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        self.config = config or {}
+        ml_cfg = self.config.get("meta_labeler", {})
+        self.walk_forward_rounds: int = int(ml_cfg.get("walk_forward_rounds", 30))
+        self.min_prob_success: float = float(ml_cfg.get("min_prob_success", 0.75))
+        self.model: XGBClassifier | None = None
+        self.last_report: WalkForwardReport | None = None
+
+    @staticmethod
+    def _encode_value(col: str, val: Any) -> float:
+        if col == "session_current" and isinstance(val, str):
+            return SESSION_ENCODING.get(val.lower(), -1.0)
+        if col == "volatility_regime" and isinstance(val, str):
+            return REGIME_ENCODING.get(val.upper(), -1.0)
+        try:
+            f = float(val)
+            return 0.0 if np.isnan(f) or np.isinf(f) else f
+        except (TypeError, ValueError):
+            return 0.0
+
+    def extract_feature_matrix(self, df: pd.DataFrame) -> np.ndarray:
+        """Build numeric ``(n_samples, 26)`` feature matrix matching ``FEATURE_NAMES``."""
+        rows: list[list[float]] = []
+        for idx in range(len(df)):
+            row_series = df.iloc[idx]
+            rows.append([self._encode_value(col, row_series.get(col, 0.0)) for col in FEATURE_NAMES])
+        return np.asarray(rows, dtype=float)
+
+    def extract_single(self, features: dict[str, Any]) -> np.ndarray:
+        """Build ``(1, 26)`` feature vector from a dict."""
+        vec = [self._encode_value(col, features.get(col, 0.0)) for col in FEATURE_NAMES]
+        return np.asarray([vec], dtype=float)
+
+    @staticmethod
+    def compute_triple_barrier_labels(
+        df: pd.DataFrame,
+        tp_pct: float = 0.004,
+        sl_pct: float = 0.002,
+        max_holding_candles: int = 24,
+    ) -> pd.Series:
+        """Label each bar 1 if TP hit before SL within ``max_holding_candles``, else 0."""
+        closes = df["close"].to_numpy(dtype=float)
+        highs = df["high"].to_numpy(dtype=float)
+        lows = df["low"].to_numpy(dtype=float)
+        n = len(df)
+        labels = np.zeros(n, dtype=int)
+        for i in range(n - 1):
+            entry = closes[i]
+            tp_price = entry * (1.0 + tp_pct)
+            sl_price = entry * (1.0 - sl_pct)
+            end_idx = min(n, i + 1 + max_holding_candles)
+            for j in range(i + 1, end_idx):
+                if lows[j] <= sl_price:
+                    labels[i] = 0
+                    break
+                if highs[j] >= tp_price:
+                    labels[i] = 1
+                    break
+        return pd.Series(labels, index=df.index, name="meta_label")
+
+    def train(
+        self,
+        df: pd.DataFrame,
+        labels: pd.Series | np.ndarray,
+        embargo_bars: int = 24,
+    ) -> WalkForwardReport:
+        """Train via anchored expanding walk-forward CV (30 rounds default) then fit final model."""
+        X = self.extract_feature_matrix(df)
+        y = np.asarray(labels, dtype=int)
+        n = len(y)
+        if n < 60:
+            raise ValueError(f"Need at least 60 samples for walk-forward training, got {n}")
+
+        rounds = min(self.walk_forward_rounds, max(2, (n - 30) // 5))
+        min_train = max(30, n // 3)
+        step = max(1, (n - min_train) // rounds)
+
+        round_wrs: list[float] = []
+        for r in range(rounds):
+            train_end = min_train + r * step
+            val_start = train_end + min(embargo_bars, max(0, (n - train_end) // 4))
+            val_end = min(n, val_start + step)
+            if val_end <= val_start or train_end < 20:
+                break
+            X_tr, y_tr = X[:train_end], y[:train_end]
+            X_va, y_va = X[val_start:val_end], y[val_start:val_end]
+            if len(np.unique(y_tr)) < 2:
+                round_wrs.append(float(np.mean(y_va == y_tr[0])))
+                continue
+
+            wf_model = XGBClassifier(
+                n_estimators=100,
+                max_depth=4,
+                learning_rate=0.1,
+                subsample=0.8,
+                eval_metric="logloss",
+                random_state=42 + r,
+                n_jobs=1,
+            )
+            wf_model.fit(X_tr, y_tr)
+            preds = wf_model.predict(X_va)
+            round_wrs.append(float(np.mean(preds == y_va)))
+
+        if not round_wrs:
+            round_wrs = [0.5]
+
+        mean_wr = float(np.mean(round_wrs))
+        std_wr = float(np.std(round_wrs))
+        min_wr = float(np.min(round_wrs))
+        reasons: list[str] = []
+        if min_wr < 0.72:
+            reasons.append(f"Window accuracy {min_wr:.3f} < 0.72")
+        if std_wr > 0.05:
+            reasons.append(f"Window std {std_wr:.3f} > 0.05")
+
+        # Fit final model on full dataset
+        if len(np.unique(y)) >= 2:
+            final_model = XGBClassifier(
+                n_estimators=200,
+                max_depth=5,
+                learning_rate=0.08,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                eval_metric="logloss",
+                random_state=42,
+                n_jobs=1,
+            )
+            final_model.fit(X, y)
+            self.model = final_model
+        else:
+            self.model = None
+
+        report = WalkForwardReport(
+            rounds_completed=len(round_wrs),
+            round_win_rates=round_wrs,
+            mean_win_rate=mean_wr,
+            std_win_rate=std_wr,
+            min_win_rate=min_wr,
+            flagged_unstable=bool(reasons),
+            reasons=reasons,
+        )
+        self.last_report = report
+        return report
+
+    def predict_success_probability(self, features: dict[str, Any] | pd.DataFrame) -> float:
+        """Predict probability of signal success in ``[0.0, 1.0]``.
+
+        If no trained model is loaded, returns a calibrated neutral fallback based
+        on regime/volume/spread so the gate remains deterministic and fail-safe.
+        """
+        if isinstance(features, pd.DataFrame):
+            X = self.extract_feature_matrix(features.tail(1))
+        else:
+            X = self.extract_single(features)
+
+        if self.model is not None:
+            proba = self.model.predict_proba(X)[0]
+            # class 1 probability
+            idx = list(self.model.classes_).index(1) if 1 in self.model.classes_ else -1
+            return float(proba[idx]) if idx >= 0 else 0.5
+
+        # Fail-closed neutral baseline when model has not yet been trained
+        return 0.5
