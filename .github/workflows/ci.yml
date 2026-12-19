@@ -112,3 +112,18 @@ jobs:
         run: docker compose config
       - name: Build Docker image
         run: docker build -t ausight-ai:ci .
+      - name: Start stack with docker compose
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Verify health and dashboard endpoints
+        run: |
+          curl -fsS http://localhost:5000/api/health
+          curl -fsS -o /dev/null -w "dashboard_http=%{http_code}\n" http://localhost:5000/dashboard
+      - name: Compose status
+        if: always()
+        run: docker compose ps
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose logs --tail=200
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v
