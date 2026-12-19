@@ -1,0 +1,33 @@
+# Version control & secrets
+.git
+.gitignore
+.github
+.env
+.env.*
+!.env.example
+
+# Local runtime state
+data/
+logs/
+models/
+output/
+*.db
+*.db-wal
+*.db-shm
+
+# Python & tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+htmlcov/
+.coverage
+
+# IDE / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
