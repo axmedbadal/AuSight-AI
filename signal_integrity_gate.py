@@ -43,6 +43,9 @@ REGIME_PERMISSIONS: dict[str, list[str]] = {
     "AdaptiveGAAgent": ["TRENDING_UP", "TRENDING_DOWN", "SIDEWAYS", "VOLATILE"],
 }
 
+# Candle-interval lookup used by the freshness check (minutes per timeframe)
+MF_TIMEFRAME_MINUTES: dict[str, int] = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
+
 CONFIDENCE_THRESHOLDS_BY_REGIME: dict[str, float] = {
     "TRENDING_UP": 0.65,
     "TRENDING_DOWN": 0.65,
@@ -211,8 +214,10 @@ class SignalIntegrityGate:
         else:
             failed_checks.append("regime_consistency")
 
-        # 5. Freshness: <= 60s stale (<= 5s for 5m TF)
-        max_stale_sec = 5.0 if timeframe == "5m" else 60.0
+        # 5. Freshness: the newest closed bar may be up to one full candle interval old
+        #    (live feeds drop the in-progress candle), plus a small processing grace.
+        tf_minutes = MF_TIMEFRAME_MINUTES.get(timeframe, 15)
+        max_stale_sec = float(tf_minutes * 60 + 60)
         sig_ts: datetime = getattr(signal, "timestamp", now_utc)
         if sig_ts.tzinfo is None:
             sig_ts = sig_ts.replace(tzinfo=timezone.utc)
@@ -257,6 +262,7 @@ class SignalIntegrityGate:
                 "volume_ratio": round(vol_ratio, 3),
                 "atr_pct": round(atr_pct, 6),
                 "regime": regime,
+                "lead_agent": lead_agent,
                 "meta_probability": meta_prob,
                 "staleness_sec": round(staleness, 2),
                 "session": session_status.primary_session.value,

@@ -1,0 +1,79 @@
+{
+  "config": {
+    "model_type": "lstm",
+    "seq_len": 30,
+    "hidden_size": 64,
+    "num_layers": 1,
+    "dropout": 0.2,
+    "lr": 0.001,
+    "epochs": 2,
+    "patience": 5,
+    "batch_size": 32,
+    "val_split": 0.2,
+    "ensemble_size": 5,
+    "horizons": [
+      1,
+      4,
+      24
+    ],
+    "ci": 0.95,
+    "embargo_bars": 24
+  },
+  "feature_cols": [
+    "ret_1",
+    "ret_5",
+    "rsi_14",
+    "macd_hist",
+    "atr_pct_14",
+    "bb_pct_b",
+    "adx_14",
+    "volume_ratio",
+    "vwap_deviation_pct"
+  ],
+  "scaler_mean": [
+    -6.173684421471188e-05,
+    -0.0002772477170873248,
+    44.590773295548004,
+    0.024584661833784084,
+    0.004209675105935815,
+    0.47567007863712574,
+    28.73063265267065,
+    1.0047264274651722,
+    -0.002838735588492285
+  ],
+  "scaler_scale": [
+    0.001970959605360399,
+    0.004474414271404871,
+    13.026121202118377,
+    1.540291294283269,
+    0.00039376860712108904,
+    0.32095821455731655,
+    16.936259505825582,
+    0.4794465281110962,
+    0.00756236629827401
+  ],
+  "metadata": {
+    "symbol": "XAU_USD",
+    "model_type": "lstm",
+    "seq_len": 30,
+    "epochs_run": 2,
+    "best_val_loss": 0.0002449340536259115,
+    "final_train_loss": 0.0005267780352676859,
+    "feature_cols": [
+      "ret_1",
+      "ret_5",
+      "rsi_14",
+      "macd_hist",
+      "atr_pct_14",
+      "bb_pct_b",
+      "adx_14",
+      "volume_ratio",
+      "vwap_deviation_pct"
+    ],
+    "horizons": [
+      1,
+      4,
+      24
+    ]
+  }
+}

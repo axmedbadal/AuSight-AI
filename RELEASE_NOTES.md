@@ -12,4 +12,4 @@
 
 ## Known Limitations
 
-See [REMAINING_ISSUES.md](REMAINING_ISSUES.md) for explicit disclosure of stubbed agents (`DRLAgent`, `AdaptiveGAAgent`), streaming status, and untrained uncertainty heads.
+See [REMAINING_ISSUES.md](REMAINING_ISSUES.md) for explicit disclosure of remaining gaps: live OANDA practice connectivity is unverified without credentials, shipped `models/` artifacts are synthetic smoke weights (not production-calibrated), multi-currency FX rates are static, and `DRLAgent` (tabular Q-learning) / `AdaptiveGAAgent` (deterministic GA) are implemented but their out-of-sample edge is unvalidated.

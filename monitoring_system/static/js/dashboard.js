@@ -21,13 +21,14 @@
 
   async function refreshAll() {
     try {
-      const [overview, signals, forensics, trades, agents, reports, settings] = await Promise.all([
+      const [overview, signals, forensics, trades, agents, reports, pairReport, settings] = await Promise.all([
         fetchJson("/api/overview"),
         fetchJson("/api/signals?limit=25"),
         fetchJson("/api/forensics?limit=50"),
         fetchJson("/api/trades"),
         fetchJson("/api/agents"),
         fetchJson("/api/backtest/results"),
+        fetchJson("/api/reports/pairs"),
         fetchJson("/api/settings"),
       ]);
 
@@ -80,10 +81,14 @@
           <td>${a.name}${a.stub ? " (STUB)" : ""}</td><td>${a.committee}</td>
           <td>${a.total_signals}</td><td>${a.passed_gate}</td>
           <td>${(a.gate_pass_rate * 100).toFixed(1)}%</td>
-          <td class="${a.disabled ? "reject" : "pass"}">${a.disabled ? "DISABLED" : "ACTIVE"}</td>
+          <td class="${a.disabled ? "reject" : "pass"}">${a.disabled ? "DISABLED" : (a.in_probation ? "PROBATION 0.5x" : "ACTIVE")}</td>
         </tr>`).join("");
 
-      document.getElementById("reports-box").textContent = JSON.stringify(reports.results || [], null, 2);
+      document.getElementById("reports-box").textContent = JSON.stringify(
+        { backtests: reports.results || [], pair_report: pairReport },
+        null,
+        2
+      );
       document.getElementById("settings-box").textContent = JSON.stringify(settings, null, 2);
     } catch (err) {
       console.error("Dashboard refresh error:", err);

@@ -209,8 +209,8 @@ Same structure as FinSight-AI. Each agent returns `(direction, confidence)` wher
 | PairsTradingAgent | Cointegration signals on the pair-map below (forex has rich pairs structure) |
 | DLAnalysisAgent | RSI + MACD agreement boost (unchanged) |
 | SentimentAgent | Forex news sentiment: DailyFX/FXStreet RSS + NewsAPI; threshold +/-0.3 |
-| DRLAgent | **STUB** — delegate to MACD at 0.5x confidence. Log warning. No actual DRL model loaded. Disclose in README. |
-| AdaptiveGAAgent | **STUB** — delegate to RSI/MACD with regime gating. Log warning. Disclose in README. |
+| DRLAgent | Implemented deterministic tabular Q-learning policy over causal price/return states (not a deep neural network); emits directional edge with confidence. Disclose limitations in README / REMAINING_ISSUES. |
+| AdaptiveGAAgent | Implemented deterministic genetic-algorithm optimizer over indicator-signal weights with tournament selection, crossover, and mutation; emits the fittest genome's signal. Disclose limitations in README / REMAINING_ISSUES. |
 
 ### Pairs trading map (forex-optimised)
 
@@ -800,9 +800,9 @@ Every document must be complete, no placeholders:
 
 ## 21. Honest Implementation Status (mandatory in README)
 
-Mirror FinSight's honesty pattern. The README's Contributing section must include a clearly-labelled **"Implementation status"** block that states verbatim:
+Mirror FinSight's honesty pattern. The README's Contributing section must include a clearly-labelled **"Implementation status"** block kept in sync with this brief and the actual code (updated 2026-12-23):
 
-> The **design** is a 15-agent council with a signal integrity gate, meta-labelling, and hierarchical consensus. In the **live** signal path, a 6-expert inline council (trend, mean reversion, volatility, prediction, recommendation, analysis) produces consensus; the 15-agent `CouncilOrchestrator` is wired through `trading_orchestrator.py` but is not yet the default live path. Likewise, the WebSocket streamer is implemented but the runtime currently REST-polls, and the ML uncertainty heads are not yet trained. The DRLAgent and AdaptiveGAAgent are explicit stubs that delegate to MACD/RSI at reduced confidence — no actual DRL or GA models are loaded. These are tracked in `REMAINING_ISSUES.md` and are not claimed as complete.
+> The **live** signal path uses the 15-agent `CouncilOrchestrator` across Technical, ML, Execution, and Sentiment committees, aggregated by `HierarchicalConsensusManager` and validated by the fail-closed 8-check `SignalIntegrityGate`. No separate 6-expert inline council exists in the repository. An optional read-only OANDA v20 practice pricing stream (`price_streamer.py`) is wired into `monitor`/`trade` as a tick cache, while OHLCV candles continue to use REST polling with failover. `DRLAgent` is a deterministic tabular Q-learning policy and `AdaptiveGAAgent` is a deterministic genetic-algorithm optimizer over indicator-signal weights; both are implemented and wired, though their out-of-sample edge has not been validated. `MLTrainer.predict_with_uncertainty()` provides Monte-Carlo-dropout uncertainty bands, and the shipped `models/` artifacts are synthetic smoke weights (see `models/README.md`), not production-calibrated models. Live OANDA practice-feed connectivity remains unverified without real credentials. These items are tracked in `REMAINING_ISSUES.md` and are not claimed as complete.
 
 Plus a disclaimer block:
 
@@ -841,8 +841,8 @@ The project is complete when ALL of the following are true:
 - [ ] `docker compose up -d --build` brings up TimescaleDB + AuSight AI together.
 - [ ] CI workflow is green on push and PR.
 - [ ] All documentation files exist and contain no `TODO`, `XXX`, `TBD`, placeholder text, or unfilled `[]` markers.
-- [ ] `REMAINING_ISSUES.md` honestly documents stubs (DRLAgent, AdaptiveGAAgent), the 6-vs-15 agent gap, WebSocket-not-wired, ML uncertainty heads not trained.
-- [ ] README contains the disclaimer block and implementation status block verbatim.
+- [ ] `REMAINING_ISSUES.md` honestly documents remaining gaps (live OANDA practice verification, synthetic smoke weights, static FX rates, mocked local TimescaleDB tests, unvalidated DRL/GA edge) and the resolved items.
+- [ ] README contains the disclaimer block and the synced implementation status block from Section 21.
 - [ ] `FINSIGHT_PARITY.md` lists every FinSight module mirrored, adapted, or newly added.
 - [ ] No real-money execution path exists anywhere in the codebase.
 
@@ -962,7 +962,7 @@ AuSight AI does not support real execution and never will (by design — it is a
 3. **Build bottom-up:** `data_collector` -> `feature_engineer` -> `regime_detector` -> `meta_labeler` -> `council_v2` -> `signal_integrity_gate` -> `risk_manager` -> `order_executor` -> `db_layer` -> `monitoring_api`. Each module gets its own commit and its own tests.
 4. **Wire the pipeline** in `main.py` only after every component has passing unit tests.
 5. **Write the README and ARCHITECTURE.md last**, once the implementation is stable, so the docs match the code.
-6. **Be honest in `REMAINING_ISSUES.md`.** Do not claim the 15-agent council is the live path if it isn't. Do not claim DRL is implemented if it's a stub.
+6. **Be honest in `REMAINING_ISSUES.md`.** State what is verified in the live path and what remains unverified (for example, live OANDA connectivity or calibrated model weights); do not overstate stubs or smoke artifacts as production-ready.
 7. **Run `make test` before every commit.** CI must be green.
 8. **If you find yourself wanting to add real-money execution, stop.** That is a hard non-goal.
 9. **Forex != crypto.** Every place where FinSight had a crypto-specific concept (funding rate, liquidation heat, Binance, 24/7 trading, perpetuals), replace it with the forex equivalent from this brief (sessions, economic calendar, OANDA, 24/5 trading, pip values, leverage).

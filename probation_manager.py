@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
@@ -54,3 +55,29 @@ class ProbationManager:
         if rec is None or not rec.in_probation:
             return 1.0
         return 0.5
+
+    def status(self, name: str) -> dict[str, Any]:
+        """Return a JSON-serializable probation status snapshot for ``name``."""
+        rec = self._records.get(name)
+        if rec is None:
+            return {
+                "name": name,
+                "enrolled": False,
+                "in_probation": False,
+                "weight_multiplier": 1.0,
+                "trades": 0,
+                "wins": 0,
+                "win_rate": 0.0,
+            }
+        return {
+            "name": rec.name,
+            "enrolled": True,
+            "in_probation": rec.in_probation,
+            "weight_multiplier": self.weight_multiplier(name),
+            "trades": rec.trades,
+            "wins": rec.wins,
+            "win_rate": round(rec.win_rate, 4),
+        }
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        return {name: self.status(name) for name in sorted(self._records)}

@@ -4,35 +4,33 @@ In accordance with AuSight AI's transparency policy, known gaps and stubs are tr
 
 ---
 
-## High Priority
+## Open Items
 
 1. **Live OANDA Practice Connectivity Not Yet Verified (DoD Item 2)**
-   - The DoD audit environment has no real OANDA practice credentials and no `.env` was read. `python main.py monitor --cycles 1 --sleep-cap 1 --symbol XAU_USD` exited 0 and completed the full pipeline, but only after the OANDA practice endpoint returned HTTP 401/520 and the collector fell back to synthetic offline bars. The local/offline pipeline is verified; live practice-feed connectivity (fresh candles for all 5 instruments) remains unverified until the user supplies a practice account in Task 1.1. It will be re-verified then.
-2. **README Implementation-Status Block vs. Actual Live Path**
-   - The build brief mandates the Section 21 "Implementation status" block verbatim in `README.md`, which states that a 6-expert inline council is the live path and the 15-agent `CouncilOrchestrator` is not yet default. Code audit of `signal_generator.py`, `trading_orchestrator.py`, and `council_v2.py` shows `CouncilOrchestrator` (15 agents) is actually instantiated and used by the live pipeline, and no separate 6-expert inline council implementation exists in the repository. The README block was intentionally left verbatim so the mandate is not violated. Follow-up: either implement the 6-expert inline path or update the brief + README together; do not claim the 6-expert path is implemented in code.
-3. **TimescaleDB Schema Initialization Is Manual**
-   - `docker-compose.yml` starts TimescaleDB and sets `DB_BACKEND=timescaledb` with a `DATABASE_URL` for the app, and the stack comes up healthy. However, `create_app()`/`DatabaseManager.__init__()` do not call `init_timescaledb()`; schema creation is only invoked by `migrate_to_timescaledb.py`. Synchronous helpers therefore use the always-initialized local SQLite file even when `backend` reports `timescaledb`. Follow-up: wire an awaited `init_timescaledb()` startup/migration step or document a mandatory migration step before serving production TimescaleDB traffic.
-4. **WebSocket Real-Time Streamer Not Wired as Primary Runtime**
-   - The runtime currently polls market data via REST (`DataCollector.collect_ohlcv`) and pushes dashboard updates over Socket.IO (`monitoring_system/monitoring_api.py`). An OANDA v20 HTTP streaming pricing consumer is not yet wired into the live loop.
-5. **ML Uncertainty Heads & Meta-Labeler Pre-Trained Weights**
-   - `MLTrainer`, `HeterogeneousEnsemble`, `ConformalPredictor`, and `MetaLabeler` are fully implemented and tested, but pre-trained model weights are not shipped in `models/` (since `models/*.pt` is git-ignored). The audit's DoD-item-5 smoke training (`python main.py train --model-type lstm --bars 320 --epochs 2`) produced local `models/xau_usd_lstm.pt` and `models/xau_usd_lstm_meta.json`, which only proves the train/save path; production ML heads and meta-labeler calibration still must be trained on collected historical data before live paper sessions.
+   - The audit environment has no real OANDA practice credentials and no `.env` is present. `python main.py monitor --cycles 1 --sleep-cap 1 --symbol XAU_USD` exits 0 and completes the full pipeline, but only after the OANDA practice endpoint returns HTTP 401/520 and the collector falls back to synthetic offline bars. The local/offline pipeline is verified; live practice-feed connectivity (fresh candles for all 5 instruments and a live streaming tick) remains unverified until the operator supplies a practice account (`OANDA_API_KEY`, `OANDA_ACCOUNT_ID`). Re-verify then.
+2. **Shipped Model Artifacts Are Synthetic Smoke Weights, Not Calibrated Production Models**
+   - `models/meta_labeler.json`, `models/xau_usd_lstm.pt`, and `models/xau_usd_lstm_meta.json` are intentionally shipped so load/inference/uncertainty paths can be exercised in a fresh checkout (see `models/README.md`). They were trained on synthetic OHLCV bars; the meta-labeler walk-forward report was flagged `unstable=True`, and the LSTM was trained for only 2 epochs. Do not treat their outputs as calibrated probabilities or a trading edge. Retrain on collected historical candles before forward paper sessions.
+3. **Static FX Conversion Table for Multi-Currency Accounts**
+   - Paper-account base currency is configurable via `account_currency` (default `USD`) and `fx_rates_usd_per_unit` in `config.json`. Conversion is deterministic and offline using that static table; it is not refreshed from a live FX feed, so non-USD operators must maintain the rates manually.
+4. **Live TimescaleDB Integration Tested Only with Mocks Locally**
+   - Async repository methods and SQLite fallback routing are covered by unit tests (`tests/test_timescale_repo.py`) using mocked connections. A live TimescaleDB service is exercised by the CI Docker/Postgres service, not by the local audit environment.
+5. **Out-of-Sample Edge of DRL/GA Agents Not Validated**
+   - `DRLAgent` (deterministic tabular Q-learning) and `AdaptiveGAAgent` (deterministic genetic algorithm over indicator-signal weights) are implemented and wired, but their out-of-sample performance has not been validated against baselines on historical data.
+6. **Browser End-to-End Tests Skip Without Playwright/Chromium**
+   - `tests/test_browser_e2e.py` (marker `browser`) passes locally when Playwright + Chromium are installed and skips cleanly otherwise. A CI browser runner requires Playwright browser installation.
+7. **Live News Sentiment Remains Opt-In**
+   - `SentimentAgent` live RSS/NewsAPI sentiment is implemented but disabled by default (`config.json -> "news_sentiment_enabled": true` enables it with a 15-minute cache) so offline/test runs never block on RSS feeds.
 
 ---
 
-## Medium Priority
+## Resolved in the 2026-12-23 Hardening Pass
 
-6. **`DRLAgent` Is an Explicit Stub**
-   - `council_v2.DRLAgent` delegates to MACD at `0.5x` reduced confidence and logs a warning. No reinforcement learning policy network is loaded.
-7. **`AdaptiveGAAgent` Is an Explicit Stub**
-   - `council_v2.AdaptiveGAAgent` delegates to RSI/MACD with regime gating and logs a warning. No genetic algorithm optimizer is loaded.
-8. **Forex Factory / RSS Feed Schema Drift Resilience**
-   - `EconomicCalendar.refresh_from_forex_factory` and `SentimentProviderManager` gracefully fall back to deterministic monthly schedules and empty lists on network failure, but upstream XML tag changes require periodic verification.
-
----
-
-## Low Priority
-
-9. **Multi-Currency Account Base Conversion**
-   - `pip_definitions` currently assumes USD-denominated paper account equity (`pip_value_usd_per_lot`). Supporting EUR/GBP/JPY account base currencies is planned.
-10. **Browser End-to-End Playwright Suite**
-    - Playwright browser tests automatically skip if Chromium is not installed in the test environment.
+- **README / build-brief implementation status synced with code**: the 15-agent `CouncilOrchestrator` is the actual (and only) live council path; there is no separate 6-expert inline council in the repository. `README.md` and `AuSight-AI-build-prompt.md` Sections 21 and 23 now describe the live path truthfully.
+- **TimescaleDB read/write helpers routed**: `DatabaseManager` now has async repository methods for signals, forensics, paper trades, agent performance, and macro cache. Synchronous `save_*`/`get_*` helpers route through them when `backend == "timescaledb"` and fall back to SQLite with a warning on failure.
+- **OANDA v20 practice pricing stream wired**: `price_streamer.py` implements a read-only newline-delimited HTTP pricing-stream consumer with reconnect/backoff and a thread-safe `StreamingPriceCache`. `TradingOrchestrator` accepts the cache, and `main.py monitor`/`trade` start the optional stream when credentials are configured. OHLCV candles are still fetched via REST with failover.
+- **ML uncertainty API and smoke artifacts**: `MLTrainer.predict_with_uncertainty()` runs deterministic-seeded Monte-Carlo dropout passes and returns mean/std/lower/upper/direction per horizon. Synthetic smoke artifacts and a model card now ship under `models/` (with residual caveat #2 above).
+- **`DRLAgent` and `AdaptiveGAAgent` implemented**: replaced the MACD/RSI delegation stubs with deterministic tabular Q-learning and a deterministic genetic-algorithm weight optimizer respectively. Both are live and report `"stub": false` in `/api/agents` (residual caveat #5 above).
+- **Feed schema-drift hardening**: `EconomicCalendar.refresh_from_forex_factory` now parses feedparser entries first and falls back to ElementTree parsing for the Forex Factory `<weeklyevents><event>` XML, tolerating alternate tags/timestamp formats, deduping, replacing prior `forex_factory_rss` events atomically, and guarding empty/oversized payloads. `SentimentProviderManager.fetch_rss` tolerates malformed entries, missing dates/titles, HTML summaries, and alternate link/content shapes.
+- **Multi-currency paper accounting**: `CurrencyConverter`, `account_currency`, and `fx_rates_usd_per_unit` were added in `ausight_ai/core/config.py`. `PaperTradingEngine`, `RiskManager`, and `Backtester` convert commissions, margin, notional, and PnL into the configured account currency; `AccountSnapshot.account_currency` is exposed through `/api/overview` and dashboard settings.
+- **Runtime wiring of previously unused modules**: `AdaptiveRetrainingMonitor` enforces auto-disable and logs retraining alerts; `ProbationManager` enrolls supporting agents on first closed trade and scales position size to 0.5x until graduation (20 trades at >=50% WR); `PairReportGenerator` backs `/api/reports/pairs` and the dashboard Reports view.
+- **Browser end-to-end Playwright suite**: added `tests/test_browser_e2e.py` covering 15-agent table population, 9-view tab switching, backtest execution, pair report rendering, analyze flow, and the zero-CDN/zero-JS-error assertions.

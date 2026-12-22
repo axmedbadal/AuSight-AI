@@ -53,7 +53,7 @@ python monitoring_system/monitoring_api.py
 |---|---|---|
 | `collect` | `python main.py collect` | Fetch historical candles for the 5-instrument universe |
 | `analyze` | `python main.py analyze --symbol XAU_USD` | Single-symbol analysis and gate forensics |
-| `monitor` | `python main.py monitor` | Real-time signal + paper-trade loop (default mode) |
+| `monitor` | `python main.py monitor` | Real-time signal + paper-trade loop (default mode; optional OANDA practice pricing stream when credentials are set) |
 | `trade` | `python main.py trade --test --dry-run` | Simulated paper-trade cycle (dry-run only) |
 | `backtest` | `python main.py backtest --strategy sma` | Strategy backtest producing 16 FX performance metrics |
 | `train` | `python main.py train --model-type lstm` | Train PyTorch models (`lstm`, `gru`, `bilstm`, `attention`) |
@@ -62,7 +62,7 @@ python monitoring_system/monitoring_api.py
 
 ## Configuration
 
-Runtime configuration lives in [config.json](config.json) and environment variable overrides in [.env.example](.env.example). See [CONFIGURATION.md](CONFIGURATION.md) for every field and override rule.
+Runtime configuration lives in [config.json](config.json) and environment variable overrides in [.env.example](.env.example). Paper-account base currency is configurable via `account_currency` (default `USD`) with a static `fx_rates_usd_per_unit` conversion table, and the optional OANDA pricing stream is controlled by the `streaming` block (requires `OANDA_API_KEY` and `OANDA_ACCOUNT_ID`). See [CONFIGURATION.md](CONFIGURATION.md) for every field and override rule.
 
 ---
 
@@ -84,7 +84,7 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_O
 
 ### Implementation status
 
-> The **design** is a 15-agent council with a signal integrity gate, meta-labelling, and hierarchical consensus. In the **live** signal path, a 6-expert inline council (trend, mean reversion, volatility, prediction, recommendation, analysis) produces consensus; the 15-agent `CouncilOrchestrator` is wired through `trading_orchestrator.py` but is not yet the default live path. Likewise, the WebSocket streamer is implemented but the runtime currently REST-polls, and the ML uncertainty heads are not yet trained. The DRLAgent and AdaptiveGAAgent are explicit stubs that delegate to MACD/RSI at reduced confidence — no actual DRL or GA models are loaded. These are tracked in `REMAINING_ISSUES.md` and are not claimed as complete.
+> The **live** signal path uses the 15-agent `CouncilOrchestrator` across Technical, ML, Execution, and Sentiment committees, aggregated by `HierarchicalConsensusManager` and validated by the fail-closed 8-check `SignalIntegrityGate`. No separate 6-expert inline council exists in the repository. An optional read-only OANDA v20 practice pricing stream (`price_streamer.py`) is wired into `monitor`/`trade` as a tick cache, while OHLCV candles continue to use REST polling with failover. `DRLAgent` is a deterministic tabular Q-learning policy and `AdaptiveGAAgent` is a deterministic genetic-algorithm optimizer over indicator-signal weights; both are implemented and wired, though their out-of-sample edge has not been validated. `MLTrainer.predict_with_uncertainty()` provides Monte-Carlo-dropout uncertainty bands, and the shipped `models/` artifacts are synthetic smoke weights (see `models/README.md`), not production-calibrated models. Live OANDA practice-feed connectivity remains unverified without real credentials. These items are tracked in `REMAINING_ISSUES.md` and are not claimed as complete.
 
 ---
 

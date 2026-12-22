@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -87,6 +88,32 @@ class MetaLabeler:
         self.min_prob_success: float = float(ml_cfg.get("min_prob_success", 0.75))
         self.model: XGBClassifier | None = None
         self.last_report: WalkForwardReport | None = None
+        self.model_path: Path = Path(str(self.config.get("models_dir", "models"))) / "meta_labeler.json"
+        self._load_if_exists()
+
+    def _load_if_exists(self) -> bool:
+        """Load a previously trained meta-labeler from ``model_path`` if present."""
+        if not self.model_path.exists():
+            return False
+        try:
+            model = XGBClassifier()
+            model.load_model(str(self.model_path))
+            self.model = model
+            logger.info("Loaded meta-labeler model from %s", self.model_path)
+            return True
+        except Exception as exc:
+            logger.warning("Could not load meta-labeler model %s: %s", self.model_path, exc)
+            self.model = None
+            return False
+
+    def save(self, path: str | Path | None = None) -> Path:
+        """Persist the trained XGBoost model (JSON) to ``path`` or ``model_path``."""
+        if self.model is None:
+            raise RuntimeError("No trained meta-labeler model to save")
+        target = Path(path) if path is not None else self.model_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.model.save_model(str(target))
+        return target
 
     @staticmethod
     def _encode_value(col: str, val: Any) -> float:
@@ -119,25 +146,58 @@ class MetaLabeler:
         tp_pct: float = 0.004,
         sl_pct: float = 0.002,
         max_holding_candles: int = 24,
+        directions: pd.Series | None = None,
     ) -> pd.Series:
-        """Label each bar 1 if TP hit before SL within ``max_holding_candles``, else 0."""
+        """Label each bar 1 if its take-profit barrier hits before stop-loss, else 0.
+
+        ``directions`` optionally maps each bar to its trade side (``BUY``/``LONG``/``1`` or
+        ``SELL``/``SHORT``/``-1``); short trades have inverted barriers (TP below, SL above).
+        When omitted, labels default to the long side for backwards compatibility. SL is checked
+        before TP within a bar (conservative when both extremes are touched in the same candle).
+        """
         closes = df["close"].to_numpy(dtype=float)
         highs = df["high"].to_numpy(dtype=float)
         lows = df["low"].to_numpy(dtype=float)
         n = len(df)
+
+        def _is_short(value: Any) -> bool:
+            if isinstance(value, str):
+                return value.strip().upper() in {"SELL", "SHORT", "-1"}
+            try:
+                return float(value) < 0
+            except (TypeError, ValueError):
+                return False
+
+        if directions is None:
+            short_flags = np.zeros(n, dtype=bool)
+        else:
+            aligned = directions.reindex(df.index) if isinstance(directions, pd.Series) else pd.Series(directions, index=df.index)
+            short_flags = np.array([_is_short(v) for v in aligned.iloc[:n]], dtype=bool)
+
         labels = np.zeros(n, dtype=int)
         for i in range(n - 1):
             entry = closes[i]
-            tp_price = entry * (1.0 + tp_pct)
-            sl_price = entry * (1.0 - sl_pct)
             end_idx = min(n, i + 1 + max_holding_candles)
-            for j in range(i + 1, end_idx):
-                if lows[j] <= sl_price:
-                    labels[i] = 0
-                    break
-                if highs[j] >= tp_price:
-                    labels[i] = 1
-                    break
+            if short_flags[i]:
+                tp_price = entry * (1.0 - tp_pct)
+                sl_price = entry * (1.0 + sl_pct)
+                for j in range(i + 1, end_idx):
+                    if highs[j] >= sl_price:
+                        labels[i] = 0
+                        break
+                    if lows[j] <= tp_price:
+                        labels[i] = 1
+                        break
+            else:
+                tp_price = entry * (1.0 + tp_pct)
+                sl_price = entry * (1.0 - sl_pct)
+                for j in range(i + 1, end_idx):
+                    if lows[j] <= sl_price:
+                        labels[i] = 0
+                        break
+                    if highs[j] >= tp_price:
+                        labels[i] = 1
+                        break
         return pd.Series(labels, index=df.index, name="meta_label")
 
     def train(
@@ -237,8 +297,9 @@ class MetaLabeler:
 
         if self.model is not None:
             proba = self.model.predict_proba(X)[0]
-            # class 1 probability
-            idx = list(self.model.classes_).index(1) if 1 in self.model.classes_ else -1
+            # class 1 probability (XGBoost JSON reloads may omit classes_, default to [0, 1])
+            classes = list(getattr(self.model, "classes_", [0, 1]))
+            idx = classes.index(1) if 1 in classes else -1
             return float(proba[idx]) if idx >= 0 else 0.5
 
         # Fail-closed neutral baseline when model has not yet been trained

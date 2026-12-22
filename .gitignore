@@ -33,6 +33,11 @@ models/*.pth
 models/*.pkl
 models/*.joblib
 models/*.json
+# Shipped synthetic smoke artifacts (see models/README.md) are intentional; all other weights stay ignored
+!models/README.md
+!models/meta_labeler.json
+!models/xau_usd_lstm.pt
+!models/xau_usd_lstm_meta.json
 output/
 
 # IDE & OS files

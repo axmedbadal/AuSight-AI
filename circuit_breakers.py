@@ -75,8 +75,12 @@ class CircuitBreakerManager:
             next_day = datetime(ts.year, ts.month, ts.day, tzinfo=timezone.utc) + timedelta(days=1)
             resume_times.append(next_day)
 
-        # 2. Consecutive losses (5 -> 4 hours)
+        # 2. Consecutive losses (5 -> 4 hours, counter resets once cooldown expires)
         consec_until = self._cooldown_until.get("consecutive_losses")
+        if consec_until is not None and ts >= consec_until:
+            self._cooldown_until.pop("consecutive_losses", None)
+            self._consecutive_losses = 0
+            consec_until = None
         if self._consecutive_losses >= self.consecutive_losses_halt or (consec_until and ts < consec_until):
             active.append("consecutive_losses")
             reasons.append(f"Consecutive losses={self._consecutive_losses} >= {self.consecutive_losses_halt}")

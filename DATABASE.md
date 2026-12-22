@@ -3,7 +3,13 @@
 `db_layer.DatabaseManager` abstracts persistence across two supported backends:
 
 1. **SQLite (Default):** Stored at `data/monitoring.db` with `PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, and `PRAGMA synchronous=NORMAL;` for safe concurrent CLI + dashboard reads.
-2. **TimescaleDB / PostgreSQL (Optional):** Enabled when `DB_BACKEND=timescaledb` and `DATABASE_URL` is configured. Time-series tables (`candles`, `signals`, `forensics_events`) are converted into TimescaleDB hypertables partitioned by `timestamp`.
+2. **TimescaleDB / PostgreSQL (Optional):** Enabled when `DB_BACKEND=timescaledb` and `DATABASE_URL` is configured. Time-series tables (`candles`, `signals`, `forensics_events`) are converted into TimescaleDB hypertables partitioned by `timestamp`. `monitoring_system.monitoring_api.create_app()` initializes the schema at startup; failures are logged and the app falls back to SQLite.
+
+### TimescaleDB Read/Write Routing
+- `DatabaseManager` exposes async repository methods (`async_save_signal`, `async_log_forensics`, `async_save_paper_trade`, `async_upsert_agent_performance`, `async_save_macro_cache`, and matching `async_get_*` readers) using `asyncpg`.
+- When `backend == "timescaledb"` and `DATABASE_URL` is set, the synchronous `save_*`/`get_*` helpers route through those async methods on a dedicated event loop.
+- If a TimescaleDB call fails, the helper logs a warning and falls back to the local SQLite file so persistence never silently stops during an outage. SQLite schema is always initialized for this reason.
+- Local unit coverage (`tests/test_timescale_repo.py`) mocks the asyncpg connection; a live TimescaleDB service is exercised in CI via the Docker/Postgres service container.
 
 ---
 

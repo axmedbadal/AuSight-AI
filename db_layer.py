@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -94,7 +96,12 @@ CREATE TABLE IF NOT EXISTS forensics_events (
 
 
 class DatabaseManager:
-    """Unified persistence manager supporting SQLite (WAL) default and asyncpg TimescaleDB."""
+    """Unified persistence manager supporting SQLite (WAL) and asyncpg TimescaleDB.
+
+    When ``backend == "timescaledb"`` the synchronous read/write helpers transparently run
+    the async PostgreSQL repository methods and fall back to local SQLite only if the
+    TimescaleDB connection fails (so persistence never silently stops during an outage).
+    """
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}
@@ -107,8 +114,8 @@ class DatabaseManager:
             else "sqlite"
         )
         self.db_path = Path(str(db_cfg.get("db_path", "data/monitoring.db")))
-        # Always prepare the local SQLite schema: it is the default backend and also
-        # backs all synchronous read/write helpers when TimescaleDB is configured.
+        # Always prepare the local SQLite schema: it is the default backend and the
+        # outage fallback when TimescaleDB is configured.
         self._init_sqlite()
 
     def _connect_sqlite(self) -> sqlite3.Connection:
@@ -131,6 +138,7 @@ class DatabaseManager:
             conn.executescript(SQLITE_SCHEMA)
             conn.commit()
 
+    # ------------------------------------------------------------------ TimescaleDB schema
     async def init_timescaledb(self) -> None:
         """Create PostgreSQL/TimescaleDB schema and convert time-series tables into hypertables."""
         if not self.database_url:
@@ -156,9 +164,7 @@ class DatabaseManager:
                 );
                 """
             )
-            await conn.execute(
-                "SELECT create_hypertable('candles', 'timestamp', if_not_exists => TRUE);"
-            )
+            await conn.execute("SELECT create_hypertable('candles', 'timestamp', if_not_exists => TRUE);")
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS signals (
@@ -180,9 +186,7 @@ class DatabaseManager:
                 );
                 """
             )
-            await conn.execute(
-                "SELECT create_hypertable('signals', 'timestamp', if_not_exists => TRUE);"
-            )
+            await conn.execute("SELECT create_hypertable('signals', 'timestamp', if_not_exists => TRUE);")
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS forensics_events (
@@ -199,11 +203,339 @@ class DatabaseManager:
             await conn.execute(
                 "SELECT create_hypertable('forensics_events', 'timestamp', if_not_exists => TRUE);"
             )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_trades (
+                    trade_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    units DOUBLE PRECISION NOT NULL,
+                    lots DOUBLE PRECISION NOT NULL,
+                    entry_price DOUBLE PRECISION NOT NULL,
+                    exit_price DOUBLE PRECISION,
+                    opened_at_utc TIMESTAMPTZ NOT NULL,
+                    closed_at_utc TIMESTAMPTZ,
+                    gross_pnl DOUBLE PRECISION DEFAULT 0.0,
+                    commission DOUBLE PRECISION DEFAULT 0.0,
+                    slippage_cost DOUBLE PRECISION DEFAULT 0.0,
+                    net_pnl DOUBLE PRECISION DEFAULT 0.0,
+                    pips DOUBLE PRECISION DEFAULT 0.0,
+                    exit_reason TEXT DEFAULT 'open',
+                    status TEXT DEFAULT 'OPEN'
+                );
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_performance (
+                    agent_name TEXT PRIMARY KEY,
+                    total_signals INTEGER DEFAULT 0,
+                    passed_gate INTEGER DEFAULT 0,
+                    rejected_gate INTEGER DEFAULT 0,
+                    wins INTEGER DEFAULT 0,
+                    losses INTEGER DEFAULT 0,
+                    disabled BOOLEAN DEFAULT FALSE,
+                    disabled_at_utc TIMESTAMPTZ,
+                    disabled_reason TEXT DEFAULT ''
+                );
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS macro_cache (
+                    fetched_at_utc TIMESTAMPTZ PRIMARY KEY,
+                    payload JSONB NOT NULL
+                );
+                """
+            )
         finally:
             await conn.close()
 
+    # ------------------------------------------------------------------ async TimescaleDB repo
+    async def _pg_connection(self) -> Any:
+        if not self.database_url:
+            raise RuntimeError("DATABASE_URL must be set for TimescaleDB access")
+        import asyncpg
+
+        return await asyncpg.connect(self.database_url)
+
+    @staticmethod
+    def _decode_json(value: Any, default: Any) -> Any:
+        if value is None:
+            return default
+        if isinstance(value, (dict, list)):
+            return value
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8", errors="replace")
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _iso(value: Any) -> Any:
+        if isinstance(value, datetime):
+            return value.astimezone(timezone.utc).isoformat()
+        return value
+
+    async def async_save_signal(self, record: dict[str, Any]) -> int:
+        ts = str(record.get("timestamp") or datetime.now(timezone.utc).isoformat())
+        conn = await self._pg_connection()
+        try:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO signals (
+                    timestamp, symbol, timeframe, direction, confidence, agreement_pct,
+                    regime, meta_probability, gate_passed, gate_reasons,
+                    risk_approved, risk_violations, recommended_lots, metadata
+                ) VALUES (
+                    $1::timestamptz, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
+                    $11, $12::jsonb, $13, $14::jsonb
+                ) RETURNING id
+                """,
+                ts,
+                record["symbol"],
+                record.get("timeframe", "15m"),
+                record["direction"],
+                float(record.get("confidence", 0.0)),
+                float(record.get("agreement_pct", 0.0)),
+                str(record.get("regime", "UNKNOWN")),
+                float(record.get("meta_probability", 0.0)),
+                bool(record.get("gate_passed")),
+                json.dumps(record.get("gate_reasons", [])),
+                bool(record.get("risk_approved")),
+                json.dumps(record.get("risk_violations", [])),
+                float(record.get("recommended_lots", 0.0)),
+                json.dumps(record.get("metadata", {})),
+            )
+            return int(row["id"]) if row and row.get("id") is not None else 0
+        finally:
+            await conn.close()
+
+    async def async_log_forensics(
+        self,
+        symbol: str,
+        stage: str,
+        decision: str,
+        reasons: list[str],
+        details: dict[str, Any] | None = None,
+        timestamp: str | None = None,
+    ) -> None:
+        ts = timestamp or datetime.now(timezone.utc).isoformat()
+        conn = await self._pg_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO forensics_events (timestamp, symbol, stage, decision, reasons, details)
+                VALUES ($1::timestamptz, $2, $3, $4, $5::jsonb, $6::jsonb)
+                """,
+                ts,
+                symbol,
+                stage,
+                decision,
+                json.dumps(reasons),
+                json.dumps(details or {}),
+            )
+        finally:
+            await conn.close()
+
+    async def async_save_paper_trade(self, trade: dict[str, Any]) -> None:
+        conn = await self._pg_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO paper_trades (
+                    trade_id, symbol, direction, units, lots, entry_price, exit_price,
+                    opened_at_utc, closed_at_utc, gross_pnl, commission, slippage_cost,
+                    net_pnl, pips, exit_reason, status
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz, $10, $11, $12,
+                    $13, $14, $15, $16
+                )
+                ON CONFLICT (trade_id) DO UPDATE SET
+                    symbol = EXCLUDED.symbol,
+                    direction = EXCLUDED.direction,
+                    units = EXCLUDED.units,
+                    lots = EXCLUDED.lots,
+                    entry_price = EXCLUDED.entry_price,
+                    exit_price = EXCLUDED.exit_price,
+                    opened_at_utc = EXCLUDED.opened_at_utc,
+                    closed_at_utc = EXCLUDED.closed_at_utc,
+                    gross_pnl = EXCLUDED.gross_pnl,
+                    commission = EXCLUDED.commission,
+                    slippage_cost = EXCLUDED.slippage_cost,
+                    net_pnl = EXCLUDED.net_pnl,
+                    pips = EXCLUDED.pips,
+                    exit_reason = EXCLUDED.exit_reason,
+                    status = EXCLUDED.status
+                """,
+                trade["trade_id"],
+                trade["symbol"],
+                trade["direction"],
+                float(trade["units"]),
+                float(trade["lots"]),
+                float(trade["entry_price"]),
+                trade.get("exit_price"),
+                str(trade["opened_at_utc"]),
+                trade.get("closed_at_utc"),
+                float(trade.get("gross_pnl", 0.0)),
+                float(trade.get("commission", 0.0)),
+                float(trade.get("slippage_cost", 0.0)),
+                float(trade.get("net_pnl", 0.0)),
+                float(trade.get("pips", 0.0)),
+                str(trade.get("exit_reason", "open")),
+                str(trade.get("status", "OPEN")),
+            )
+        finally:
+            await conn.close()
+
+    async def async_upsert_agent_performance(self, perf: dict[str, Any]) -> None:
+        conn = await self._pg_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO agent_performance (
+                    agent_name, total_signals, passed_gate, rejected_gate,
+                    wins, losses, disabled, disabled_at_utc, disabled_reason
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9)
+                ON CONFLICT (agent_name) DO UPDATE SET
+                    total_signals = EXCLUDED.total_signals,
+                    passed_gate = EXCLUDED.passed_gate,
+                    rejected_gate = EXCLUDED.rejected_gate,
+                    wins = EXCLUDED.wins,
+                    losses = EXCLUDED.losses,
+                    disabled = EXCLUDED.disabled,
+                    disabled_at_utc = EXCLUDED.disabled_at_utc,
+                    disabled_reason = EXCLUDED.disabled_reason
+                """,
+                perf["agent_name"],
+                int(perf.get("total_signals", 0)),
+                int(perf.get("passed_gate", 0)),
+                int(perf.get("rejected_gate", 0)),
+                int(perf.get("wins", 0)),
+                int(perf.get("losses", 0)),
+                bool(perf.get("disabled")),
+                perf.get("disabled_at_utc"),
+                str(perf.get("disabled_reason", "")),
+            )
+        finally:
+            await conn.close()
+
+    async def async_save_macro_cache(self, payload: dict[str, Any]) -> None:
+        ts = datetime.now(timezone.utc).isoformat()
+        conn = await self._pg_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO macro_cache (fetched_at_utc, payload) VALUES ($1::timestamptz, $2::jsonb)
+                ON CONFLICT (fetched_at_utc) DO UPDATE SET payload = EXCLUDED.payload
+                """,
+                ts,
+                json.dumps(payload),
+            )
+        finally:
+            await conn.close()
+
+    async def async_get_recent_signals(self, limit: int = 50) -> list[dict[str, Any]]:
+        conn = await self._pg_connection()
+        try:
+            rows = await conn.fetch("SELECT * FROM signals ORDER BY id DESC LIMIT $1", limit)
+        finally:
+            await conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["timestamp"] = self._iso(d.get("timestamp"))
+            d["gate_reasons"] = self._decode_json(d.get("gate_reasons"), [])
+            d["risk_violations"] = self._decode_json(d.get("risk_violations"), [])
+            d["metadata"] = self._decode_json(d.get("metadata"), {})
+            d["gate_passed"] = bool(d["gate_passed"])
+            d["risk_approved"] = bool(d["risk_approved"])
+            out.append(d)
+        return out
+
+    async def async_get_forensics(self, limit: int = 100) -> list[dict[str, Any]]:
+        conn = await self._pg_connection()
+        try:
+            rows = await conn.fetch("SELECT * FROM forensics_events ORDER BY id DESC LIMIT $1", limit)
+        finally:
+            await conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["timestamp"] = self._iso(d.get("timestamp"))
+            d["reasons"] = self._decode_json(d.get("reasons"), [])
+            d["details"] = self._decode_json(d.get("details"), {})
+            out.append(d)
+        return out
+
+    async def async_get_paper_trades(self, limit: int = 100) -> list[dict[str, Any]]:
+        conn = await self._pg_connection()
+        try:
+            rows = await conn.fetch("SELECT * FROM paper_trades ORDER BY opened_at_utc DESC LIMIT $1", limit)
+        finally:
+            await conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["opened_at_utc"] = self._iso(d.get("opened_at_utc"))
+            d["closed_at_utc"] = self._iso(d.get("closed_at_utc"))
+            out.append(d)
+        return out
+
+    async def async_get_agent_performance(self) -> list[dict[str, Any]]:
+        conn = await self._pg_connection()
+        try:
+            rows = await conn.fetch("SELECT * FROM agent_performance ORDER BY agent_name ASC")
+        finally:
+            await conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["disabled_at_utc"] = self._iso(d.get("disabled_at_utc"))
+            d["disabled"] = bool(d.get("disabled"))
+            out.append(d)
+        return out
+
+    @staticmethod
+    def _run_coro_sync(coro: Any) -> Any:
+        """Run an async repository coroutine from synchronous code, even inside an event loop."""
+        try:
+            asyncio.get_running_loop()
+            in_loop = True
+        except RuntimeError:
+            in_loop = False
+        if not in_loop:
+            return asyncio.run(coro)
+        result: dict[str, Any] = {}
+
+        def _runner() -> None:
+            try:
+                result["value"] = asyncio.run(coro)
+            except BaseException as exc:  # pragma: no cover - re-raised in caller
+                result["error"] = exc
+
+        thread = threading.Thread(target=_runner, name="ausight-db-bridge", daemon=True)
+        thread.start()
+        thread.join()
+        if "error" in result:
+            raise result["error"]
+        return result.get("value")
+
+    def _use_timescale(self) -> bool:
+        return self.backend == "timescaledb" and bool(self.database_url)
+
+    # ------------------------------------------------------------------ sync public API
     def save_signal(self, record: dict[str, Any]) -> int:
         """Persist signal decision (accept or reject) with full audit reasons."""
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_save_signal(record))
+            except Exception as exc:
+                logger.warning("TimescaleDB save_signal failed (%s); falling back to SQLite", exc)
+        return self._sqlite_save_signal(record)
+
+    def _sqlite_save_signal(self, record: dict[str, Any]) -> int:
         ts = str(record.get("timestamp") or datetime.now(timezone.utc).isoformat())
         with self._sqlite_tx() as conn:
             cur = conn.execute(
@@ -243,6 +575,25 @@ class DatabaseManager:
         timestamp: str | None = None,
     ) -> None:
         """Persist an auditable forensics event."""
+        if self._use_timescale():
+            try:
+                self._run_coro_sync(
+                    self.async_log_forensics(symbol, stage, decision, reasons, details, timestamp)
+                )
+                return
+            except Exception as exc:
+                logger.warning("TimescaleDB log_forensics failed (%s); falling back to SQLite", exc)
+        self._sqlite_log_forensics(symbol, stage, decision, reasons, details, timestamp)
+
+    def _sqlite_log_forensics(
+        self,
+        symbol: str,
+        stage: str,
+        decision: str,
+        reasons: list[str],
+        details: dict[str, Any] | None = None,
+        timestamp: str | None = None,
+    ) -> None:
         ts = timestamp or datetime.now(timezone.utc).isoformat()
         with self._sqlite_tx() as conn:
             conn.execute(
@@ -255,6 +606,15 @@ class DatabaseManager:
 
     def save_paper_trade(self, trade: dict[str, Any]) -> None:
         """Insert or update a simulated paper trade."""
+        if self._use_timescale():
+            try:
+                self._run_coro_sync(self.async_save_paper_trade(trade))
+                return
+            except Exception as exc:
+                logger.warning("TimescaleDB save_paper_trade failed (%s); falling back to SQLite", exc)
+        self._sqlite_save_paper_trade(trade)
+
+    def _sqlite_save_paper_trade(self, trade: dict[str, Any]) -> None:
         with self._sqlite_tx() as conn:
             conn.execute(
                 """
@@ -285,6 +645,15 @@ class DatabaseManager:
             )
 
     def upsert_agent_performance(self, perf: dict[str, Any]) -> None:
+        if self._use_timescale():
+            try:
+                self._run_coro_sync(self.async_upsert_agent_performance(perf))
+                return
+            except Exception as exc:
+                logger.warning("TimescaleDB upsert_agent_performance failed (%s); falling back to SQLite", exc)
+        self._sqlite_upsert_agent_performance(perf)
+
+    def _sqlite_upsert_agent_performance(self, perf: dict[str, Any]) -> None:
         with self._sqlite_tx() as conn:
             conn.execute(
                 """
@@ -307,6 +676,14 @@ class DatabaseManager:
             )
 
     def get_recent_signals(self, limit: int = 50) -> list[dict[str, Any]]:
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_get_recent_signals(limit))
+            except Exception as exc:
+                logger.warning("TimescaleDB get_recent_signals failed (%s); falling back to SQLite", exc)
+        return self._sqlite_get_recent_signals(limit)
+
+    def _sqlite_get_recent_signals(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._sqlite_tx() as conn:
             rows = conn.execute("SELECT * FROM signals ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         out: list[dict[str, Any]] = []
@@ -321,6 +698,14 @@ class DatabaseManager:
         return out
 
     def get_forensics(self, limit: int = 100) -> list[dict[str, Any]]:
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_get_forensics(limit))
+            except Exception as exc:
+                logger.warning("TimescaleDB get_forensics failed (%s); falling back to SQLite", exc)
+        return self._sqlite_get_forensics(limit)
+
+    def _sqlite_get_forensics(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._sqlite_tx() as conn:
             rows = conn.execute("SELECT * FROM forensics_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         out: list[dict[str, Any]] = []
@@ -332,16 +717,41 @@ class DatabaseManager:
         return out
 
     def get_paper_trades(self, limit: int = 100) -> list[dict[str, Any]]:
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_get_paper_trades(limit))
+            except Exception as exc:
+                logger.warning("TimescaleDB get_paper_trades failed (%s); falling back to SQLite", exc)
+        return self._sqlite_get_paper_trades(limit)
+
+    def _sqlite_get_paper_trades(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._sqlite_tx() as conn:
             rows = conn.execute("SELECT * FROM paper_trades ORDER BY opened_at_utc DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
     def get_agent_performance(self) -> list[dict[str, Any]]:
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_get_agent_performance())
+            except Exception as exc:
+                logger.warning("TimescaleDB get_agent_performance failed (%s); falling back to SQLite", exc)
+        return self._sqlite_get_agent_performance()
+
+    def _sqlite_get_agent_performance(self) -> list[dict[str, Any]]:
         with self._sqlite_tx() as conn:
             rows = conn.execute("SELECT * FROM agent_performance ORDER BY agent_name ASC").fetchall()
         return [dict(r) for r in rows]
 
     def save_macro_cache(self, payload: dict[str, Any]) -> None:
+        if self._use_timescale():
+            try:
+                self._run_coro_sync(self.async_save_macro_cache(payload))
+                return
+            except Exception as exc:
+                logger.warning("TimescaleDB save_macro_cache failed (%s); falling back to SQLite", exc)
+        self._sqlite_save_macro_cache(payload)
+
+    def _sqlite_save_macro_cache(self, payload: dict[str, Any]) -> None:
         ts = datetime.now(timezone.utc).isoformat()
         with self._sqlite_tx() as conn:
             conn.execute(

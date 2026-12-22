@@ -82,6 +82,14 @@
     "investing_rss": { "enabled": true, "priority": 2, "timeout": 15 },
     "newsapi": { "enabled": false, "api_key": "", "priority": 3, "timeout": 15 }
   },
+  "news_sentiment_enabled": false,
+  "streaming": {
+    "enabled": true,
+    "reconnect_seconds": 2.0,
+    "max_reconnect_seconds": 30.0,
+    "timeout_seconds": 30.0,
+    "max_tick_age_seconds": 60.0
+  },
   "macro_indicators": {
     "dxy_ticker": "DX-Y.NYB",
     "treasury_10y_ticker": "^TNX",
@@ -101,6 +109,17 @@
   "sequence_length": 60,
   "prediction_horizon": 24,
   "initial_capital": 100000.0,
+  "account_currency": "USD",
+  "fx_rates_usd_per_unit": {
+    "USD": 1.0,
+    "EUR": 1.10,
+    "GBP": 1.27,
+    "JPY": 0.0067,
+    "AUD": 0.66,
+    "CAD": 0.73,
+    "CHF": 1.12,
+    "NZD": 0.60
+  },
   "max_position_size": 0.05,
   "max_drawdown": 0.15,
   "var_threshold": 0.05,

@@ -64,7 +64,7 @@ def test_gate_fails_closed_on_exception(app_config: dict) -> None:
         ("meta_probability", 0.60, "meta_labeler"),
         ("independent_sources", 1, "independent_confirmation"),
         ("stop_distance_pct", 0.00001, "volatility_normalization"),
-        ("data_age_seconds", 120.0, "freshness"),
+        ("data_age_seconds", 2000.0, "freshness"),
         ("mtf_directions", {"1h": "SELL", "4h": "NEUTRAL"}, "mtf_alignment"),
     ],
 )

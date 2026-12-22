@@ -41,6 +41,22 @@ class RegimeDetector:
         self.vol_window = vol_window
         self._model: GaussianHMM | None = None
         self._state_map: dict[int, MarketRegime] = {}
+        self._fit_key: tuple[int, str, float] | None = None
+
+    @staticmethod
+    def _data_key(df: pd.DataFrame) -> tuple[int, str, float]:
+        """Identify the series a fitted HMM belongs to (length, last-bar date, last close)."""
+        stamp = ""
+        last_close = 0.0
+        try:
+            stamp = pd.to_datetime(df["timestamp"].iloc[-1], utc=True).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+        try:
+            last_close = round(float(df["close"].iloc[-1]), 6)
+        except Exception:
+            pass
+        return (len(df), stamp, last_close)
 
     def _prepare_observations(self, df: pd.DataFrame) -> np.ndarray:
         close = pd.to_numeric(df["close"], errors="coerce").dropna()
@@ -54,6 +70,7 @@ class RegimeDetector:
         if df is None or len(df) < max(30, self.vol_window + 5):
             self._model = None
             self._state_map = {}
+            self._fit_key = None
             return self
 
         obs = self._prepare_observations(df)
@@ -73,6 +90,7 @@ class RegimeDetector:
             logger.warning("HMM fit failed; falling back to heuristic regime detection: %s", exc)
             self._model = None
             self._state_map = {}
+            self._fit_key = None
             return self
 
         means = model.means_[:, 0]
@@ -104,6 +122,7 @@ class RegimeDetector:
 
         self._model = model
         self._state_map = state_map
+        self._fit_key = self._data_key(df)
         return self
 
     def _heuristic_regime(self, df: pd.DataFrame) -> RegimeResult:
@@ -134,7 +153,7 @@ class RegimeDetector:
         if df is None or len(df) < 10:
             return {r.value: (1.0 if r == MarketRegime.UNKNOWN else 0.0) for r in MarketRegime}
 
-        if self._model is None:
+        if self._model is None or self._fit_key != self._data_key(df):
             self.fit(df)
         if self._model is None:
             return self._heuristic_regime(df).probabilities

@@ -33,7 +33,20 @@ AuSight AI reads [config.json](config.json) at startup and applies environment o
 Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pips` per instrument:
 - `XAU_USD`: pip `0.1`, lot `100` oz, value `$10.00`/lot/pip
 - `EUR_USD`, `GBP_USD`, `AUD_USD`: pip `0.0001`, lot `100,000` units, value `$10.00`/lot/pip
-- `USD_JPY`: pip `0.01`, lot `100,000` USD, value `$9.09`/lot/pip
+- `USD_JPY`: pip `0.01`, lot `100,000` USD. Pip value is converted to USD at the prevailing rate (`pip_size * lot_size / price`, ~`$6.58` at 152.00); the static `pip_value_usd_per_lot` is only a fallback.
+
+### `min_confidence` & `news_sentiment_enabled`
+- `min_confidence` (default `0.5`): floor for the alpha-filter adjusted confidence; a gate-passing signal whose adjusted confidence drops below this value is rejected.
+- `news_sentiment_enabled` (default `false`): when `true`, `TradingOrchestrator` calls `NewsAnalyzer.analyze_symbol()` (RSS + optional NewsAPI, 15-minute cache) to populate `sentiment_score` for `SentimentAgent`.
+
+### `account_currency`, `fx_rates_usd_per_unit` & `initial_capital`
+- `account_currency` (default `"USD"`): base currency for paper-account equity, commissions, margin, and PnL. Supported codes come from `fx_rates_usd_per_unit`; an unknown or malformed code falls back to `USD`.
+- `fx_rates_usd_per_unit`: static map of one unit of each currency in USD (e.g. `EUR: 1.10`). Used by `CurrencyConverter` in `PaperTradingEngine`, `RiskManager`, and `Backtester`; it is **not** auto-refreshed from a live FX feed, so non-USD operators must maintain it.
+- `initial_capital` (default `100000.0`): starting paper equity expressed in `account_currency`.
+
+### `streaming`
+- Optional read-only OANDA v20 practice pricing stream (`price_streamer.py`) used by `python main.py monitor` and `python main.py trade --test --dry-run`. Requires `OANDA_API_KEY` and `OANDA_ACCOUNT_ID`; when credentials are absent or `streaming.enabled` is `false`, no stream starts and OHLCV candles continue to come from REST polling.
+- `enabled` (`true`), `reconnect_seconds` (`2.0`), `max_reconnect_seconds` (`30.0`), `timeout_seconds` (`30.0`), `max_tick_age_seconds` (`60.0`). The stream is read-only (no order endpoints); it updates a thread-safe tick cache consumed by `TradingOrchestrator`.
 
 ### `sessions` & `economic_events`
 - UTC session bounds: Asian (`00:00-09:00`), London (`08:00-17:00`), NY (`13:00-22:00`), Overlap (`13:00-17:00`), Friday close (`21:00`), Sunday open (`22:00`).
@@ -46,9 +59,10 @@ Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pip
 
 ### `pair_strategy_boosts` & `agent_auto_disable`
 - Instrument-specific agent multipliers and pairs-trading peer mappings.
-- `agent_auto_disable`: disables any agent with `>= 30` signals and gate-pass rate `< 0.68`.
+- `agent_auto_disable`: disables any agent with `>= 30` signals and gate-pass rate `< 0.68`; the orchestrator enforces this threshold, persists disabled state, and logs a `RETRAIN_REQUIRED` forensic alert when `AdaptiveRetrainingMonitor` detects rolling paper-trade decay.
+- `ProbationManager` scales supporting agents to 0.5x position size after their first closed trade and graduates them after 20 closing trades at >= 50% win rate (visible in `/api/agents` and the dashboard Agents view).
 
 ### `sentiment_providers`, `macro_indicators`, `win_definition`, `meta_labeler`
 - RSS providers (`forex_factory_calendar`, `dailyfx_rss`, `fxstreet_rss`, `investing_rss`) and optional `newsapi`.
 - Macro tickers: `DX-Y.NYB`, `^TNX`, `^VIX`, `^GSPC`.
-- `meta_labeler.walk_forward_rounds`: `30`.
+- `meta_labeler.walk_forward_rounds`: `30`. Train/save with `python main.py train --model-type meta`; the model is written to `<models_dir>/meta_labeler.json` and auto-loaded by `MetaLabeler` at startup.

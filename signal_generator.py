@@ -86,6 +86,17 @@ class SignalGenerator:
         )
         indep_sources = int(ctx.get("independent_sources", active_committees))
 
+        # Strongest agreeing directional agent is the lead agent for the gate's regime-permission checks
+        lead_agent = str(ctx.get("lead_agent", "") or "")
+        if not lead_agent and council_signal.direction in {"BUY", "SELL"}:
+            agreeing_votes = [
+                av
+                for av in council_signal.agent_votes
+                if av.direction == council_signal.direction
+            ]
+            if agreeing_votes:
+                lead_agent = max(agreeing_votes, key=lambda av: av.confidence).agent_name
+
         gate_ctx = {
             **ctx,
             "timeframe": timeframe,
@@ -94,6 +105,7 @@ class SignalGenerator:
             "meta_probability": meta_prob,
             "independent_sources": indep_sources,
             "mtf_directions": mtf_dirs or {},
+            "lead_agent": lead_agent,
             "now_utc": ctx.get("now_utc", datetime.now(timezone.utc)),
         }
         gate_result = self.gate.evaluate(council_signal, clean_df, gate_ctx)

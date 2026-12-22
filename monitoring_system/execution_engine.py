@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from ausight_ai.core.config import get_pip_definition, normalize_symbol
+from ausight_ai.core.config import (
+    CurrencyConverter,
+    get_account_currency,
+    get_currency_converter,
+    get_pip_definition,
+    normalize_symbol,
+)
 from slippage_model import AdaptiveSlippageModel
 
 
@@ -67,6 +73,7 @@ class AccountSnapshot:
     open_positions_count: int
     total_trades: int
     win_rate: float
+    account_currency: str = "USD"
 
 
 class PaperTradingEngine:
@@ -77,6 +84,9 @@ class PaperTradingEngine:
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}
+        self.account_currency: str = get_account_currency(self.config)
+        self.converter: CurrencyConverter = get_currency_converter(self.config)
+        self.account_currency = self.converter.account_currency
         self.initial_capital: float = float(self.config.get("initial_capital", 100000.0))
         self.cash_balance: float = self.initial_capital
         self.commission_bps: float = float(self.config.get("commission_bps", 0.2))
@@ -98,15 +108,36 @@ class PaperTradingEngine:
             return float(units)
         return float(units * price)
 
-    def _compute_pnl_usd(self, symbol: str, direction: str, units: float, entry: float, exit_p: float) -> tuple[float, float]:
-        """Compute pip-aware USD PnL and signed pips."""
+    def _compute_pnl_in(
+        self,
+        symbol: str,
+        direction: str,
+        units: float,
+        entry: float,
+        exit_p: float,
+        account_currency: str,
+        converter: CurrencyConverter | None,
+    ) -> tuple[float, float]:
         norm = normalize_symbol(symbol)
         pip_def = get_pip_definition(norm, self.config)
         lots = pip_def.units_to_lots(units)
         signed_diff = (exit_p - entry) if direction == "BUY" else (entry - exit_p)
         signed_pips = signed_diff / pip_def.pip_size
-        pnl_usd = signed_pips * pip_def.pip_value_usd_per_lot * lots
-        return float(pnl_usd), float(signed_pips)
+        pip_value = pip_def.pip_value_per_lot_at(entry, account_currency=account_currency, converter=converter)
+        return float(signed_pips * pip_value * lots), float(signed_pips)
+
+    def _compute_pnl_account(self, symbol: str, direction: str, units: float, entry: float, exit_p: float) -> tuple[float, float]:
+        """Compute pip-aware PnL in the configured account base currency and signed pips."""
+        return self._compute_pnl_in(
+            symbol, direction, units, entry, exit_p, self.account_currency, self.converter
+        )
+
+    def _compute_pnl_usd(self, symbol: str, direction: str, units: float, entry: float, exit_p: float) -> tuple[float, float]:
+        """Compute pip-aware USD PnL and signed pips (pip value converted at the entry rate)."""
+        return self._compute_pnl_in(symbol, direction, units, entry, exit_p, "USD", None)
+
+    def _usd_to_account(self, amount_usd: float) -> float:
+        return float(self.converter.usd_to_account(amount_usd))
 
     def open_order(
         self,
@@ -128,7 +159,7 @@ class PaperTradingEngine:
         ts = now_utc or datetime.now(timezone.utc)
         norm = normalize_symbol(symbol)
         pip_def = get_pip_definition(norm, self.config)
-        notional = self._notional_usd(norm, units, mid_price)
+        notional = self._usd_to_account(self._notional_usd(norm, units, mid_price))
         equity = self.get_equity()
         slip = self.slippage_model.estimate(
             symbol=norm,
@@ -171,7 +202,7 @@ class PaperTradingEngine:
         pos = self.open_positions.pop(position_id)
         ts = now_utc or datetime.now(timezone.utc)
         exit_dir = "SELL" if pos.direction == "BUY" else "BUY"
-        notional = self._notional_usd(pos.symbol, pos.units, mid_price)
+        notional = self._usd_to_account(self._notional_usd(pos.symbol, pos.units, mid_price))
         slip = self.slippage_model.estimate(
             symbol=pos.symbol,
             direction=exit_dir,
@@ -180,7 +211,7 @@ class PaperTradingEngine:
             equity=max(self.cash_balance, 1.0),
         )
         exit_commission = notional * (self.commission_bps / 10000.0)
-        gross_pnl, pips = self._compute_pnl_usd(pos.symbol, pos.direction, pos.units, pos.entry_price, slip.fill_price)
+        gross_pnl, pips = self._compute_pnl_account(pos.symbol, pos.direction, pos.units, pos.entry_price, slip.fill_price)
         slippage_cost = notional * ((pos.slippage_bps + slip.slippage_bps) / 10000.0)
         net_pnl = gross_pnl - exit_commission
         self.cash_balance += net_pnl
@@ -208,20 +239,34 @@ class PaperTradingEngine:
         self.equity_curve.append((ts, self.get_equity()))
         return rec
 
-    def mark_to_market(self, prices: dict[str, float], now_utc: datetime | None = None) -> list[PaperTradeRecord]:
-        """Update unrealized PnL and auto-trigger SL, TP, trailing stop, or max-hold exits."""
+    def mark_to_market(
+        self,
+        prices: dict[str, float],
+        now_utc: datetime | None = None,
+        highs: dict[str, float] | None = None,
+        lows: dict[str, float] | None = None,
+    ) -> list[PaperTradeRecord]:
+        """Update unrealized PnL and auto-trigger SL, TP, trailing stop, or max-hold exits.
+
+        Optional ``highs``/``lows`` supply the bar extremes so wick-triggered stops are honoured;
+        when omitted, the mid price is used for both extremes.
+        """
         ts = now_utc or datetime.now(timezone.utc)
         closed_now: list[PaperTradeRecord] = []
-        for sym, px in prices.items():
-            self.last_prices[normalize_symbol(sym)] = float(px)
+        high_map = {normalize_symbol(k): float(v) for k, v in (highs or {}).items()}
+        low_map = {normalize_symbol(k): float(v) for k, v in (lows or {}).items()}
+        for sym, price in prices.items():
+            self.last_prices[normalize_symbol(sym)] = float(price)
 
         for pos_id in list(self.open_positions.keys()):
             pos = self.open_positions[pos_id]
             px = self.last_prices.get(pos.symbol)
             if px is None:
                 continue
+            bar_high = max(px, high_map.get(pos.symbol, px))
+            bar_low = min(px, low_map.get(pos.symbol, px))
 
-            pnl, _ = self._compute_pnl_usd(pos.symbol, pos.direction, pos.units, pos.entry_price, px)
+            pnl, _ = self._compute_pnl_account(pos.symbol, pos.direction, pos.units, pos.entry_price, px)
             pos.unrealized_pnl = pnl
 
             # Update trailing stop
@@ -232,11 +277,11 @@ class PaperTradingEngine:
                 if gain_pct >= self.trail_activation_pct:
                     pos.trailing_active = True
                     pos.stop_loss = max(pos.stop_loss, pos.peak_favorable_price * (1.0 - self.trail_distance_pct))
-                if px <= pos.stop_loss:
-                    closed_now.append(self.close_position(pos_id, px, "stop_loss", ts))
+                if bar_low <= pos.stop_loss:
+                    closed_now.append(self.close_position(pos_id, pos.stop_loss, "stop_loss", ts))
                     continue
-                if px >= pos.take_profit:
-                    closed_now.append(self.close_position(pos_id, px, "take_profit", ts))
+                if bar_high >= pos.take_profit:
+                    closed_now.append(self.close_position(pos_id, pos.take_profit, "take_profit", ts))
                     continue
             else:
                 if px < pos.peak_favorable_price or pos.peak_favorable_price == 0.0:
@@ -245,11 +290,11 @@ class PaperTradingEngine:
                 if gain_pct >= self.trail_activation_pct:
                     pos.trailing_active = True
                     pos.stop_loss = min(pos.stop_loss, pos.peak_favorable_price * (1.0 + self.trail_distance_pct))
-                if px >= pos.stop_loss:
-                    closed_now.append(self.close_position(pos_id, px, "stop_loss", ts))
+                if bar_high >= pos.stop_loss:
+                    closed_now.append(self.close_position(pos_id, pos.stop_loss, "stop_loss", ts))
                     continue
-                if px <= pos.take_profit:
-                    closed_now.append(self.close_position(pos_id, px, "take_profit", ts))
+                if bar_low <= pos.take_profit:
+                    closed_now.append(self.close_position(pos_id, pos.take_profit, "take_profit", ts))
                     continue
 
             held_minutes = (ts - pos.opened_at_utc).total_seconds() / 60.0
@@ -273,7 +318,9 @@ class PaperTradingEngine:
         unrealized = sum(p.unrealized_pnl for p in self.open_positions.values())
         realized = sum(t.net_pnl for t in self.closed_trades)
         equity = self.cash_balance + unrealized
-        margin_used = sum(self.get_open_notional_map().values()) / max(self.leverage_cap, 1.0)
+        margin_used = sum(
+            self._usd_to_account(v) for v in self.get_open_notional_map().values()
+        ) / max(self.leverage_cap, 1.0)
         wins = sum(1 for t in self.closed_trades if t.won)
         wr = wins / len(self.closed_trades) if self.closed_trades else 0.0
         return AccountSnapshot(
@@ -286,4 +333,5 @@ class PaperTradingEngine:
             open_positions_count=len(self.open_positions),
             total_trades=len(self.closed_trades),
             win_rate=round(wr, 4),
+            account_currency=self.account_currency,
         )

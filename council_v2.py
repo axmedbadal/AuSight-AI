@@ -315,46 +315,193 @@ class SentimentAgent(BaseCouncilAgent):
 
 
 class DRLAgent(BaseCouncilAgent):
-    """EXPLICIT STUB — delegates to MACD at 0.5x confidence. No actual DRL model loaded."""
+    """Tabular Q-learning policy over discretized indicator states (causal, deterministic).
+
+    Each evaluation replays the supplied history as state transitions using next-bar
+    returns as per-action rewards (BUY=+ret, SELL=-ret, HOLD=0) and applies off-policy
+    Bellman backups. The greedy action for the latest state is emitted with a confidence
+    derived from its Q-advantage over HOLD. No network or order side effects.
+    """
 
     name = "DRLAgent"
     committee = "ML"
-    _warned = False
+    _ACTION_MULT = np.array([-1.0, 0.0, 1.0], dtype=float)  # SELL, HOLD, BUY
+
+    def __init__(self, warmup: int = 60, alpha: float = 0.2, gamma: float = 0.85, epochs: int = 3) -> None:
+        self.warmup = max(20, int(warmup))
+        self.alpha = float(alpha)
+        self.gamma = float(gamma)
+        self.epochs = max(1, int(epochs))
+        self.last_q: dict[str, float] = {}
+
+    @staticmethod
+    def _encode_states(df: pd.DataFrame) -> np.ndarray:
+        close = pd.to_numeric(df["close"], errors="coerce").astype(float)
+        ema_fast = close.ewm(span=5, adjust=False).mean()
+        ema_slow = close.ewm(span=20, adjust=False).mean()
+        denom = close.replace(0.0, np.nan)
+        trend = np.sign(((ema_fast - ema_slow) / denom).fillna(0.0).to_numpy(dtype=float))
+        rsi = ind.rsi(close, 14).to_numpy(dtype=float)
+        rsi_bin = np.where(np.nan_to_num(rsi, nan=50.0) > 55.0, 1, np.where(np.nan_to_num(rsi, nan=50.0) < 45.0, -1, 0))
+        _, _, hist = ind.macd(close)
+        macd_bin = np.sign(np.nan_to_num(hist.to_numpy(dtype=float), nan=0.0))
+        code = (trend.astype(int) + 1) * 9 + (rsi_bin.astype(int) + 1) * 3 + (macd_bin.astype(int) + 1)
+        return code.astype(int)
 
     def evaluate(self, df: pd.DataFrame, context: dict[str, Any] | None = None) -> tuple[str, float, str]:
-        if not DRLAgent._warned:
-            logger.warning("DRLAgent is an explicit STUB delegating to MACD at 0.5x confidence (no DRL model loaded)")
-            DRLAgent._warned = True
-        macd_line, sig_line, _ = ind.macd(df["close"])
-        diff = float(macd_line.iloc[-1] - sig_line.iloc[-1])
-        if diff > 0:
-            return "BUY", 0.35, "stub_drl_macd_bull_0.5x"
-        if diff < 0:
-            return "SELL", 0.35, "stub_drl_macd_bear_0.5x"
-        return "NEUTRAL", 0.15, "stub_drl_neutral"
+        if df is None or len(df) < self.warmup + 5:
+            return "NEUTRAL", 0.15, "q_learning_insufficient_history"
+        closes = pd.to_numeric(df["close"], errors="coerce").to_numpy(dtype=float)
+        if len(closes) < self.warmup + 5 or not np.all(np.isfinite(closes[-self.warmup :])):
+            return "NEUTRAL", 0.15, "q_learning_invalid_prices"
+
+        states = self._encode_states(df)
+        returns_bps = np.zeros(len(closes), dtype=float)
+        prev = np.where(closes[:-1] == 0.0, 1.0, closes[:-1])
+        returns_bps[:-1] = ((closes[1:] - closes[:-1]) / prev) * 10000.0
+
+        q = np.zeros((27, 3), dtype=float)
+        start = min(self.warmup, len(closes) - 2)
+        for _ in range(self.epochs):
+            for t in range(start, len(closes) - 1):
+                s = int(states[t])
+                s_next = int(states[t + 1])
+                rewards = self._ACTION_MULT * returns_bps[t]
+                targets = rewards + self.gamma * float(np.max(q[s_next]))
+                q[s] += self.alpha * (targets - q[s])
+
+        q_vals = q[int(states[-1])]
+        sell_q, hold_q, buy_q = float(q_vals[0]), float(q_vals[1]), float(q_vals[2])
+        self.last_q = {"SELL": sell_q, "HOLD": hold_q, "BUY": buy_q}
+        edge = 0.0
+        if buy_q > hold_q and buy_q >= sell_q:
+            edge = buy_q - hold_q
+            if edge > 0.05:
+                conf = min(0.85, 0.45 + min(0.40, edge / 20.0))
+                return "BUY", float(conf), f"q_learning_edge={edge:.2f}bps q_buy={buy_q:.2f} state={int(states[-1])}"
+        elif sell_q > hold_q:
+            edge = sell_q - hold_q
+            if edge > 0.05:
+                conf = min(0.85, 0.45 + min(0.40, edge / 20.0))
+                return "SELL", float(conf), f"q_learning_edge={edge:.2f}bps q_sell={sell_q:.2f} state={int(states[-1])}"
+        return "NEUTRAL", 0.20, f"q_learning_no_edge state={int(states[-1])} q=[{sell_q:.2f},{hold_q:.2f},{buy_q:.2f}]"
 
 
 class AdaptiveGAAgent(BaseCouncilAgent):
-    """EXPLICIT STUB — delegates to RSI/MACD with regime gating. No actual GA optimizer loaded."""
+    """Genetic-algorithm optimizer over causal indicator-signal weights.
+
+    Evolves a small genome of feature weights on the supplied history (Sharpe-style
+    fitness of past signals vs next-bar returns) using deterministic tournament
+    selection, blend crossover, and Gaussian mutation. The fittest genome's latest
+    signal is emitted with a confidence proportional to its magnitude.
+    """
 
     name = "AdaptiveGAAgent"
     committee = "ML"
-    _warned = False
+    N_FEATURES = 4
+
+    def __init__(
+        self,
+        population_size: int = 16,
+        generations: int = 6,
+        mutation_sigma: float = 0.3,
+        seed: int = 42,
+        warmup: int = 80,
+    ) -> None:
+        self.population_size = max(4, int(population_size))
+        self.generations = max(1, int(generations))
+        self.mutation_sigma = float(mutation_sigma)
+        self.seed = int(seed)
+        self.warmup = max(40, int(warmup))
+        self.best_genome: np.ndarray | None = None
+        self.best_fitness: float = 0.0
+
+    @staticmethod
+    def _feature_matrix(df: pd.DataFrame) -> np.ndarray:
+        close = pd.to_numeric(df["close"], errors="coerce").astype(float)
+        denom = close.replace(0.0, np.nan)
+        ema_fast = close.ewm(span=5, adjust=False).mean()
+        ema_slow = close.ewm(span=20, adjust=False).mean()
+        rsi = ind.rsi(close, 14)
+        _, _, hist = ind.macd(close)
+        roc = close.pct_change(12)
+        raw = np.column_stack(
+            [
+                ((ema_fast - ema_slow) / denom).fillna(0.0).to_numpy(dtype=float),
+                ((rsi - 50.0) / 20.0).fillna(0.0).to_numpy(dtype=float),
+                (hist / denom).fillna(0.0).to_numpy(dtype=float),
+                roc.fillna(0.0).to_numpy(dtype=float),
+            ]
+        )
+        feats = np.zeros_like(raw)
+        for j in range(raw.shape[1]):
+            series = pd.Series(raw[:, j])
+            mean = series.rolling(100, min_periods=20).mean()
+            std = series.rolling(100, min_periods=20).std(ddof=0).replace(0.0, np.nan)
+            feats[:, j] = ((series - mean) / std).fillna(0.0).clip(-3.0, 3.0).to_numpy(dtype=float)
+        return feats
+
+    def _fitness(self, weights: np.ndarray, features: np.ndarray, next_returns: np.ndarray) -> float:
+        if len(features) == 0:
+            return -1e9
+        sig = np.tanh(features @ weights)
+        strat = sig * next_returns
+        std = float(np.std(strat))
+        if std < 1e-12:
+            return 0.0
+        return float((np.mean(strat) / std) * 100.0)
 
     def evaluate(self, df: pd.DataFrame, context: dict[str, Any] | None = None) -> tuple[str, float, str]:
-        if not AdaptiveGAAgent._warned:
-            logger.warning("AdaptiveGAAgent is an explicit STUB delegating to RSI/MACD (no GA model loaded)")
-            AdaptiveGAAgent._warned = True
-        regime = str((context or {}).get("regime", "UNKNOWN"))
-        r = float(ind.rsi(df["close"], 14).iloc[-1])
-        _, _, hist = ind.macd(df["close"])
-        h = float(hist.iloc[-1])
-        if regime in {"TRENDING_UP", "TRENDING_DOWN", "VOLATILE"}:
-            if r > 52 and h > 0:
-                return "BUY", 0.40, f"stub_ga_regime={regime}"
-            if r < 48 and h < 0:
-                return "SELL", 0.40, f"stub_ga_regime={regime}"
-        return "NEUTRAL", 0.20, f"stub_ga_gated_regime={regime}"
+        ctx = context or {}
+        regime = str(ctx.get("regime", "UNKNOWN"))
+        if df is None or len(df) < self.warmup + 10:
+            return "NEUTRAL", 0.15, "ga_insufficient_history"
+        closes = pd.to_numeric(df["close"], errors="coerce").to_numpy(dtype=float)
+        feats_all = self._feature_matrix(df)
+        next_returns = np.zeros(len(closes), dtype=float)
+        prev = np.where(closes[:-1] == 0.0, 1.0, closes[:-1])
+        next_returns[:-1] = (closes[1:] - closes[:-1]) / prev
+
+        start = min(self.warmup, len(closes) - 2)
+        features = feats_all[start:-1]
+        targets = next_returns[start:-1]
+        if len(features) < 10:
+            return "NEUTRAL", 0.15, "ga_insufficient_history"
+
+        rng = np.random.default_rng(self.seed)
+        pop = rng.normal(0.0, 0.5, size=(self.population_size, self.N_FEATURES))
+        pop[0] = np.ones(self.N_FEATURES)
+        fits = np.zeros(self.population_size, dtype=float)
+
+        for _ in range(self.generations):
+            fits = np.array([self._fitness(w, features, targets) for w in pop], dtype=float)
+            order = np.argsort(fits)[::-1]
+            new_pop: list[np.ndarray] = [pop[order[0]].copy(), pop[order[1]].copy()]
+            while len(new_pop) < self.population_size:
+                contenders = rng.integers(0, self.population_size, size=(2, 3))
+                p1 = pop[contenders[0][int(np.argmax(fits[contenders[0]]))]]
+                p2 = pop[contenders[1][int(np.argmax(fits[contenders[1]]))]]
+                mask = rng.random(self.N_FEATURES) < 0.5
+                child = np.where(mask, p1, p2) + rng.normal(0.0, self.mutation_sigma, size=self.N_FEATURES)
+                new_pop.append(child)
+            pop = np.asarray(new_pop, dtype=float)
+
+        fits = np.array([self._fitness(w, features, targets) for w in pop], dtype=float)
+        best_idx = int(np.argmax(fits))
+        best = pop[best_idx]
+        best_fit = float(fits[best_idx])
+        self.best_genome = best.copy()
+        self.best_fitness = best_fit
+
+        signal = float(np.tanh(feats_all[-1] @ best))
+        threshold = 0.55 if regime == "SIDEWAYS" else 0.30
+        conf = float(min(0.85, 0.45 + 0.40 * min(1.0, abs(signal))))
+        weights_txt = ",".join(f"{w:.2f}" for w in best)
+        if signal > threshold:
+            return "BUY", conf, f"ga_signal={signal:.2f} fitness={best_fit:.2f} regime={regime} w=[{weights_txt}]"
+        if signal < -threshold:
+            return "SELL", conf, f"ga_signal={signal:.2f} fitness={best_fit:.2f} regime={regime} w=[{weights_txt}]"
+        return "NEUTRAL", 0.20, f"ga_neutral signal={signal:.2f} fitness={best_fit:.2f} regime={regime}"
 
 
 class CouncilOrchestrator:
@@ -424,13 +571,32 @@ class CouncilOrchestrator:
             and perf.total_signals >= 30
             and perf.gate_pass_rate < self.min_wr_threshold
         ):
-            perf.disabled = True
-            perf.disabled_at_utc = datetime.now(timezone.utc)
-            perf.disabled_reason = (
+            reason = (
                 f"Gate pass rate {perf.gate_pass_rate:.2%} < {self.min_wr_threshold:.2%} "
                 f"over {perf.total_signals} signals"
             )
-            logger.warning("Auto-disabled agent %s: %s", agent_name, perf.disabled_reason)
+            self.disable_agent(agent_name, reason)
+
+    def disable_agent(self, agent_name: str, reason: str, now_utc: datetime | None = None) -> bool:
+        """Disable an agent after decay/performance policy breach; returns True if newly disabled."""
+        perf = self.performance.get(agent_name)
+        if perf is None or perf.disabled:
+            return False
+        perf.disabled = True
+        perf.disabled_at_utc = now_utc or datetime.now(timezone.utc)
+        perf.disabled_reason = reason
+        logger.warning("Auto-disabled agent %s: %s", agent_name, reason)
+        return True
+
+    def record_agent_win_loss(self, agent_name: str, won: bool) -> None:
+        """Record a settled paper-trade win/loss for an agent (leaves gate counters untouched)."""
+        perf = self.performance.get(agent_name)
+        if perf is None:
+            return
+        if won:
+            perf.wins += 1
+        else:
+            perf.losses += 1
 
     def evaluate(
         self,

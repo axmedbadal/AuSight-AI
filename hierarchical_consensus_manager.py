@@ -32,6 +32,20 @@ class HierarchicalConsensusManager:
     def __init__(self, committee_weights: dict[str, float] | None = None) -> None:
         self.committee_weights = dict(committee_weights or self.DEFAULT_COMMITTEE_WEIGHTS)
 
+    @staticmethod
+    def _weighted_confidence(votes: list[dict[str, Any]]) -> float:
+        """Boost-weighted mean confidence of same-direction voters (0.0 when nobody voted that way).
+
+        NEUTRAL agents express no directional opinion, so they must not dilute the confidence of
+        the agents that did vote; breadth is tracked separately via ``agreement_pct`` and the
+        gate's independent-committee check.
+        """
+        weight_sum = sum(max(0.0, float(v.get("boost", 1.0))) for v in votes)
+        if weight_sum <= 0.0:
+            return 0.0
+        score = sum(float(v["confidence"]) * max(0.0, float(v.get("boost", 1.0))) for v in votes) / weight_sum
+        return min(1.0, score)
+
     def aggregate(
         self,
         votes: list[dict[str, Any]],
@@ -53,19 +67,10 @@ class HierarchicalConsensusManager:
 
         for comm, comm_votes in by_committee.items():
             w = float(eff_weights.get(comm, 1.0))
-            buy_s = sum(
-                float(v["confidence"]) * float(v.get("boost", 1.0))
-                for v in comm_votes
-                if v["direction"] == "BUY"
-            )
-            sell_s = sum(
-                float(v["confidence"]) * float(v.get("boost", 1.0))
-                for v in comm_votes
-                if v["direction"] == "SELL"
-            )
-            denom = max(1.0, sum(float(v.get("boost", 1.0)) for v in comm_votes))
-            norm_buy = buy_s / denom
-            norm_sell = sell_s / denom
+            buy_votes = [v for v in comm_votes if v["direction"] == "BUY"]
+            sell_votes = [v for v in comm_votes if v["direction"] == "SELL"]
+            norm_buy = self._weighted_confidence(buy_votes)
+            norm_sell = self._weighted_confidence(sell_votes)
 
             if norm_buy > norm_sell and norm_buy > 0.05:
                 c_dir = "BUY"

@@ -6,6 +6,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
@@ -278,6 +279,71 @@ class MLTrainer:
         with torch.no_grad():
             out = self.model(tensor).cpu().numpy()[0]
         return out
+
+    def predict_with_uncertainty(
+        self,
+        df: pd.DataFrame,
+        n_samples: int = 30,
+        alpha: float = 0.95,
+        seed: int = 42,
+    ) -> dict[str, Any]:
+        """Predict forward returns with Monte-Carlo dropout uncertainty bands.
+
+        Runs ``n_samples`` stochastic forward passes with dropout layers active
+        (weights frozen, no gradient updates) and returns mean, standard deviation,
+        and two-sided ``alpha`` prediction intervals per horizon. Deterministic for a
+        given ``seed``. Intended as an epistemic uncertainty estimate, not a
+        calibrated financial risk model.
+        """
+        if self.model is None:
+            raise RuntimeError("Model must be trained or loaded before calling predict_with_uncertainty()")
+        if n_samples < 2:
+            raise ValueError("n_samples must be >= 2")
+        if not (0.0 < alpha < 1.0):
+            raise ValueError("alpha must be in (0, 1)")
+
+        seq_len = min(self.config.seq_len, len(df))
+        X = df[self.feature_cols].tail(seq_len).to_numpy(dtype=np.float32)
+        X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+        X_scaled = self.scaler.transform(X).astype(np.float32)
+        tensor = torch.from_numpy(X_scaled).unsqueeze(0).to(self.device)
+
+        samples: list[np.ndarray] = []
+        was_training = self.model.training
+        try:
+            with torch.random.fork_rng():
+                torch.manual_seed(int(seed))
+                # Keep dropout active while freezing all parameters and disabling grad.
+                self.model.train()
+                with torch.no_grad():
+                    for _ in range(int(n_samples)):
+                        out = self.model(tensor).cpu().numpy()[0]
+                        samples.append(np.asarray(out, dtype=float))
+        finally:
+            if was_training:
+                self.model.train()
+            else:
+                self.model.eval()
+
+        arr = np.vstack(samples)
+        mean = arr.mean(axis=0)
+        std = arr.std(axis=0, ddof=1) if len(arr) > 1 else np.zeros_like(mean)
+        z = NormalDist().inv_cdf(0.5 + alpha / 2.0)
+        lower = mean - z * std
+        upper = mean + z * std
+        head = float(mean[0]) if len(mean) else 0.0
+        direction = "BUY" if head > 0 else ("SELL" if head < 0 else "NEUTRAL")
+        return {
+            "mean": [float(x) for x in mean],
+            "std": [float(x) for x in std],
+            "lower": [float(x) for x in lower],
+            "upper": [float(x) for x in upper],
+            "confidence": float(alpha),
+            "n_samples": int(n_samples),
+            "horizons": list(self.config.horizons),
+            "direction": direction,
+            "mean_uncertainty": float(np.mean(std)),
+        }
 
     def save(self, directory: str | Path, symbol: str = "EUR_USD", metadata: dict[str, Any] | None = None) -> Path:
         """Persist model weights, scaler stats, and metadata JSON."""

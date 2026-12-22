@@ -3,15 +3,169 @@
 from __future__ import annotations
 
 import logging
+import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import feedparser
+import requests
 
 logger = logging.getLogger(__name__)
 
 FOREX_FACTORY_RSS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
+_MAX_FEED_BYTES = 5 * 1024 * 1024
+_MAX_FEED_EVENTS = 1000
+
+_TIMESTAMP_FORMATS = (
+    "%m-%d-%Y %I:%M%p",
+    "%m-%d-%Y %I:%M %p",
+    "%m-%d-%Y %H:%M",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%dT%H:%M:%S",
+    "%d-%m-%Y %H:%M",
+    "%a, %d %b %Y %H:%M:%S %z",
+    "%a, %d %b %Y %H:%M:%S %Z",
+)
+
+
+def _parse_feed_timestamp(value: Any) -> datetime | None:
+    """Parse heterogeneous feed timestamp representations into an aware UTC datetime."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    if isinstance(value, (tuple, list)) and len(value) >= 6:
+        try:
+            return datetime(
+                int(value[0]), int(value[1]), int(value[2]),
+                int(value[3]), int(value[4]), int(value[5]),
+                tzinfo=timezone.utc,
+            )
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    iso_candidate = text.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except ValueError:
+        pass
+    for fmt in _TIMESTAMP_FORMATS:
+        try:
+            dt = datetime.strptime(text, fmt)
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+        except ValueError:
+            continue
+    try:
+        dt = parsedate_to_datetime(text)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _as_mapping_lower(entry: Any) -> dict[str, Any]:
+    """Return a lowercase-keyed shallow dict for mapping-like feed entries."""
+    if isinstance(entry, dict):
+        return {str(k).lower(): v for k, v in entry.items()}
+    getter = getattr(entry, "get", None)
+    if callable(getter):
+        try:
+            keys = list(entry.keys())  # type: ignore[arg-type]
+        except Exception:
+            keys = []
+        return {str(k).lower(): getter(k) for k in keys}
+    return {}
+
+
+def _normalize_ff_entry(entry: Any) -> EconomicEvent | None:
+    """Normalize a Forex Factory-style event record, tolerating renamed/missing fields."""
+    data = _as_mapping_lower(entry)
+    if not data:
+        return None
+
+    impact = ""
+    for key in ("impact", "ff_impact", "importance", "volatility", "event_impact"):
+        val = data.get(key)
+        if val is not None and str(val).strip():
+            impact = str(val).strip().upper()
+            break
+    if not any(tag in impact for tag in ("HIGH", "RED")) and impact not in {"3", "3.0"}:
+        return None
+
+    title = ""
+    for key in ("title", "event", "event_title", "summary", "name"):
+        val = data.get(key)
+        if val is not None and str(val).strip():
+            title = re.sub(r"\s+", " ", str(val)).strip()[:200]
+            break
+    if not title:
+        return None
+
+    currency = ""
+    for key in ("country", "currency", "currency_code", "ccy"):
+        val = data.get(key)
+        if val is not None and str(val).strip():
+            currency = str(val).strip().upper()[:3]
+            break
+    currency = currency if len(currency) == 3 and currency.isalpha() else "USD"
+
+    timestamp: datetime | None = None
+    for key in (
+        "date", "datetime", "timestamp", "event_date", "time",
+        "published_parsed", "updated_parsed", "published", "updated", "created",
+    ):
+        timestamp = _parse_feed_timestamp(data.get(key))
+        if timestamp is not None:
+            break
+    if timestamp is None:
+        return None
+
+    forecast = str(data.get("forecast") or data.get("consensus") or "")[:40]
+    previous = str(data.get("previous") or data.get("prior") or "")[:40]
+    return EconomicEvent(
+        title=title,
+        currency=currency,
+        impact="HIGH",
+        timestamp_utc=timestamp,
+        source="forex_factory_rss",
+        forecast=forecast,
+        previous=previous,
+    )
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _parse_ff_xml_events(content: bytes | str) -> list[EconomicEvent]:
+    """Parse Forex Factory weekly XML directly with ElementTree (schema drift fallback)."""
+    try:
+        root = ET.fromstring(content)
+    except (ET.ParseError, TypeError, ValueError):
+        return []
+    events: list[EconomicEvent] = []
+    for node in root.iter():
+        if _local_name(node.tag) not in {"event", "item", "entry"}:
+            continue
+        record: dict[str, Any] = {}
+        for child in list(node):
+            text = (child.text or "").strip()
+            if text:
+                record[_local_name(child.tag)] = text
+        if not record:
+            continue
+        ev = _normalize_ff_entry(record)
+        if ev is not None:
+            events.append(ev)
+    return events
 
 
 @dataclass(frozen=True)
@@ -141,39 +295,57 @@ class EconomicCalendar:
         self._loaded_years.clear()
 
     def refresh_from_forex_factory(self, url: str = FOREX_FACTORY_RSS_URL, timeout: int = 10) -> int:
-        """Fetch live high-impact weekly events from Forex Factory XML/RSS feed."""
+        """Fetch live high-impact weekly events from Forex Factory XML/RSS feed.
+
+        Handles both RSS-style feeds (via feedparser) and the Forex Factory weekly XML
+        ``<weeklyevents><event>`` schema (via ElementTree), tolerating renamed/alternate
+        tags and several timestamp formats. Existing ``forex_factory_rss`` events are
+        replaced atomically; on empty or drifted payloads the builtin schedule is kept.
+        """
         try:
-            parsed = feedparser.parse(url)
-            added = 0
-            for entry in getattr(parsed, "entries", []):
-                impact = str(entry.get("impact", "") or entry.get("ff_impact", "")).upper()
-                if "HIGH" not in impact:
+            resp = requests.get(url, timeout=timeout)
+            resp.raise_for_status()
+            content = getattr(resp, "content", b"") or b""
+            if isinstance(content, str):
+                content = content.encode("utf-8", errors="ignore")
+            if not content or not content.strip():
+                logger.warning("Forex Factory feed returned empty payload; keeping schedule fallback")
+                return 0
+            if len(content) > _MAX_FEED_BYTES:
+                logger.warning("Forex Factory feed exceeds %d bytes; keeping schedule fallback", _MAX_FEED_BYTES)
+                return 0
+
+            parsed = feedparser.parse(content)
+            entries = getattr(parsed, "entries", None)
+            candidates: list[Any] = list(entries) if isinstance(entries, (list, tuple)) else []
+            events: list[EconomicEvent] = []
+            for entry in candidates:
+                ev = _normalize_ff_entry(entry)
+                if ev is not None:
+                    events.append(ev)
+            if not events:
+                events = _parse_ff_xml_events(content)
+
+            deduped: list[EconomicEvent] = []
+            seen: set[tuple[str, str, datetime]] = set()
+            for ev in events:
+                key = (ev.title.lower(), ev.currency, ev.timestamp_utc)
+                if key in seen:
                     continue
-                title = str(entry.get("title", "Economic Release"))
-                currency = str(entry.get("country", "USD") or entry.get("currency", "USD")).upper()[:3]
-                published = entry.get("published_parsed") or entry.get("updated_parsed")
-                if published is None:
-                    continue
-                ts = datetime(
-                    int(published[0]),
-                    int(published[1]),
-                    int(published[2]),
-                    int(published[3]),
-                    int(published[4]),
-                    int(published[5]),
-                    tzinfo=timezone.utc,
+                seen.add(key)
+                deduped.append(ev)
+                if len(deduped) >= _MAX_FEED_EVENTS:
+                    break
+            if not deduped:
+                logger.warning(
+                    "Forex Factory feed yielded no HIGH-impact events (possible schema drift); "
+                    "keeping schedule fallback"
                 )
-                self._events.append(
-                    EconomicEvent(
-                        title=title,
-                        currency=currency,
-                        impact="HIGH",
-                        timestamp_utc=ts,
-                        source="forex_factory_rss",
-                    )
-                )
-                added += 1
-            return added
+                return 0
+
+            self._events = [e for e in self._events if e.source != "forex_factory_rss"]
+            self._events.extend(deduped)
+            return len(deduped)
         except Exception as exc:
             logger.warning("Forex Factory calendar refresh failed (using schedule fallback): %s", exc)
             return 0

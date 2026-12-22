@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import secrets
 import sys
@@ -22,9 +24,9 @@ from ausight_ai.core.config import load_config, normalize_symbol  # noqa: E402
 from backtester import BacktestConfig, Backtester, MACDStrategy, RSIStrategy, SMAStrategy  # noqa: E402
 from data_collector import DataCollector  # noqa: E402
 from db_layer import DatabaseManager  # noqa: E402
-from feed_health import FeedHealthMonitor  # noqa: E402
 from macro_sentiment import MacroSentimentCollector  # noqa: E402
 from monitoring_system.execution_engine import PaperTradingEngine  # noqa: E402
+from pair_report_generator import PairReportGenerator  # noqa: E402
 from session_clock import SessionClock  # noqa: E402
 from trading_orchestrator import TradingOrchestrator  # noqa: E402
 
@@ -45,8 +47,15 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
     socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 
     db = DatabaseManager(app_cfg)
+    if db.backend == "timescaledb":
+        try:
+            asyncio.run(db.init_timescaledb())
+            logging.getLogger(__name__).info("TimescaleDB hypertables ready")
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "TimescaleDB init failed (%s); synchronous helpers continue on local SQLite", exc
+            )
     paper_engine = PaperTradingEngine(app_cfg)
-    health_monitor = FeedHealthMonitor()
     clock = SessionClock(app_cfg)
     macro = MacroSentimentCollector(app_cfg)
     orchestrator = TradingOrchestrator(app_cfg, db=db, paper_engine=paper_engine)
@@ -55,11 +64,13 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
         "config": app_cfg,
         "db": db,
         "paper_engine": paper_engine,
-        "health": health_monitor,
+        "health": orchestrator.collector.health,
         "clock": clock,
         "macro": macro,
         "orchestrator": orchestrator,
         "last_backtests": [],
+        "backtest_results": {},
+        "pair_reports": PairReportGenerator(),
     }
 
     @app.get("/")
@@ -109,17 +120,27 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
                     "fed_funds_rate": mac.fed_funds_rate,
                 },
                 "universe": app_cfg.get("fx_universe", []),
+                "account_currency": snap.account_currency,
+                "retraining": (
+                    {
+                        "retrain_required": orchestrator.last_retraining_status.retrain_required,
+                        "reasons": orchestrator.last_retraining_status.reasons,
+                        "rolling_win_rate": round(orchestrator.last_retraining_status.rolling_win_rate, 4),
+                    }
+                    if orchestrator.last_retraining_status is not None
+                    else None
+                ),
             }
         )
 
     @app.get("/api/signals")
     def api_signals() -> Any:
-        limit = int(request.args.get("limit", 50))
+        limit = max(1, min(int(request.args.get("limit", 50)), 500))
         return jsonify({"signals": db.get_recent_signals(limit=limit)})
 
     @app.get("/api/forensics")
     def api_forensics() -> Any:
-        limit = int(request.args.get("limit", 100))
+        limit = max(1, min(int(request.args.get("limit", 100)), 1000))
         return jsonify({"events": db.get_forensics(limit=limit)})
 
     @app.get("/api/trades")
@@ -134,17 +155,20 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
         agents = []
         for a in orchestrator.signal_gen.council.agents:
             perf = orchestrator.signal_gen.council.performance[a.name]
+            probation = orchestrator.probation.status(a.name)
             agents.append(
                 {
                     "name": a.name,
                     "committee": a.committee,
-                    "stub": a.name in {"DRLAgent", "AdaptiveGAAgent"},
+                    "stub": False,
                     "total_signals": perf.total_signals,
                     "passed_gate": perf.passed_gate,
                     "rejected_gate": perf.rejected_gate,
                     "gate_pass_rate": round(perf.gate_pass_rate, 4),
                     "disabled": perf.disabled,
                     "disabled_reason": perf.disabled_reason,
+                    "in_probation": probation["in_probation"],
+                    "weight_multiplier": probation["weight_multiplier"],
                 }
             )
         return jsonify({"agents": agents})
@@ -177,8 +201,8 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
         body = request.get_json(silent=True) or {}
         sym = normalize_symbol(str(body.get("symbol", "XAU_USD")))
         strat_name = str(body.get("strategy", "sma")).lower()
-        bars = int(body.get("bars", 250))
-        df = DataCollector.generate_synthetic_ohlcv(sym, timeframe="15m", bars=max(100, bars))
+        bars = max(50, min(int(body.get("bars", 250)), 5000))
+        df = DataCollector.generate_synthetic_ohlcv(sym, timeframe="15m", bars=bars)
         bt = Backtester(app_cfg, BacktestConfig(initial_capital=float(app_cfg.get("initial_capital", 100000.0))))
         strat = (
             RSIStrategy()
@@ -193,11 +217,25 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
             "metrics": asdict(res.metrics),
         }
         app.extensions["ausight"]["last_backtests"].insert(0, record)
+        app.extensions["ausight"]["backtest_results"][sym] = res
         return jsonify(record)
 
     @app.get("/api/backtest/results")
     def api_backtest_results() -> Any:
         return jsonify({"results": app.extensions["ausight"]["last_backtests"][:20]})
+
+    @app.get("/api/reports/pairs")
+    def api_pair_report() -> Any:
+        """Per-instrument summary and cross-pair correlation/backtest report."""
+        universe = list(app_cfg.get("fx_universe", []))
+        frames = {
+            sym: DataCollector.generate_synthetic_ohlcv(sym, timeframe="15m", bars=120, seed=200 + i)
+            for i, sym in enumerate(universe)
+        }
+        report = app.extensions["ausight"]["pair_reports"].generate(
+            frames, app.extensions["ausight"]["backtest_results"]
+        )
+        return jsonify(report)
 
     @app.get("/api/settings")
     def api_settings() -> Any:
@@ -210,6 +248,7 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
             "risk_management": app_cfg.get("risk_management"),
             "circuit_breakers": app_cfg.get("circuit_breakers"),
             "pair_strategy_boosts": app_cfg.get("pair_strategy_boosts"),
+            "account_currency": app_cfg.get("account_currency", "USD"),
             "paper_trading_only": True,
         }
         return jsonify(safe_cfg)

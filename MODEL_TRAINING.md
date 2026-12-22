@@ -14,6 +14,16 @@ Supported PyTorch architectures (`ModelConfig`):
 python main.py train --symbol XAU_USD --model-type lstm --epochs 20
 ```
 
+### Uncertainty Estimates (`predict_with_uncertainty`)
+After training or loading a model, call:
+
+```python
+out = trainer.predict_with_uncertainty(feature_df, n_samples=30, alpha=0.95, seed=42)
+# keys: mean, std, lower, upper, confidence, n_samples, horizons, direction, mean_uncertainty
+```
+
+The method runs `n_samples` stochastic forward passes with dropout enabled while weights are frozen and gradients are disabled (Monte-Carlo dropout). Results are deterministic for a given seed, and `lower`/`upper` are two-sided `alpha` intervals (`mean +/- z * std`). This is an epistemic uncertainty estimate, not a calibrated financial risk model. `n_samples < 2` or invalid `alpha` raises `ValueError`; calling before training/loading raises `RuntimeError`.
+
 ---
 
 ## 2. Heterogeneous Stacked Ensemble (`heterogeneous_ensemble.py`)
@@ -35,6 +45,15 @@ XGBoost classifier estimating `P(TP hit before SL within 24 candles)` across the
 - Correlations: `correlation_to_dxy_20d`, `correlation_to_gold_20d`, `correlation_to_sp500_20d`, `gold_silver_ratio`
 - Microstructure/Misc: `spread_bps`, `volume_anomaly`, `atr_pct`, `volatility_regime`, `time_since_last_major_move`, `hour_of_day`, `day_of_week`
 
+Training / loading:
+```bash
+python main.py train --model-type meta --symbol XAU_USD --bars 600
+```
+`MetaLabeler.save()` writes `<models_dir>/meta_labeler.json`; `MetaLabeler` auto-loads it at startup. If no model is present the gate's `meta_probability >= 0.75` check remains fail-closed.
+
+### Shipped Smoke Artifacts (Not Production-Calibrated)
+`models/` ships `meta_labeler.json`, `xau_usd_lstm.pt`, `xau_usd_lstm_meta.json`, and `models/README.md` so load/inference/uncertainty paths can be exercised in a fresh checkout. They were trained on **synthetic** OHLCV bars; the meta-labeler walk-forward report was flagged `unstable=True` and the LSTM was trained for 2 epochs. Treat them only as smoke weights; retrain on collected historical candles before any forward paper session.
+
 ---
 
 ## 4. Leakage Prevention Rules (Enforced)
@@ -51,4 +70,5 @@ XGBoost classifier estimating `P(TP hit before SL within 24 candles)` across the
 
 - `conformal_prediction.py`: Finite-sample split conformal quantiles providing distribution-free `95%` intervals.
 - `shap_explainer.py`: `TreeExplainer` for tree models with deterministic baseline-perturbation attribution fallback.
-- `adaptive_retraining.py`: Flags retraining on win-rate decay, MAE drift, or elapsed schedule (`evaluation_interval_days = 7`).
+- `adaptive_retraining.py`: Flags retraining on win-rate decay, MAE drift, or elapsed schedule (`evaluation_interval_days = 7`). In `TradingOrchestrator` it enforces agent auto-disable thresholds and writes a `RETRAIN_REQUIRED` forensic alert when rolling closed-trade decay is detected.
+- `probation_manager.py`: Enrolls supporting agents on their first closed trade, scales position size to 0.5x while on probation, and graduates them after 20 closed trades at >= 50% win rate. Probation fields are exposed in `/api/agents` and the dashboard Agents view.

@@ -19,7 +19,7 @@
 4. **Leakage Prevention (ML):** Chronological splits only, scaler fit on train fold only, purge/embargo overlapping horizon bars, strictly causal features.
 5. **No CDN in Dashboard:** All HTML/CSS/JS served locally from `monitoring_system/static/` and `monitoring_system/templates/`.
 6. **Lazy ML Imports:** `main.py` imports heavy ML modules (`torch`, `ml_trainer`, `heterogeneous_ensemble`, `shap_explainer`) lazily so CLI startup stays fast.
-7. **Honesty Standard:** `DRLAgent` and `AdaptiveGAAgent` are explicit stubs; README & `REMAINING_ISSUES.md` must preserve the verbatim implementation status and disclaimer blocks from Sections 21 & 23.
+7. **Honesty Standard:** README, `AuSight-AI-build-prompt.md` Sections 21/23, and `REMAINING_ISSUES.md` must stay synced with actual behavior and preserve the disclaimer block verbatim. Current truth: the 15-agent `CouncilOrchestrator` is the live path; `DRLAgent` (tabular Q-learning) and `AdaptiveGAAgent` (deterministic GA) are implemented but their out-of-sample edge is unvalidated; shipped `models/` artifacts are synthetic smoke weights; live OANDA practice connectivity is unverified without credentials.
 
 ---
 
@@ -29,7 +29,7 @@
 - [x] `HANDOFF_PLAN.md` (this file)
 - [x] `LICENSE` (MIT)
 - [x] `.gitignore`, `.env.example`
-- [x] `config.json` (exact Section 15 schema)
+- [x] `config.json` (Section 15 schema + `account_currency`, `fx_rates_usd_per_unit`, `streaming`)
 - [x] `requirements.txt`, `requirements-dev.txt`
 - [x] `pyproject.toml` (ruff + project metadata), `mypy.ini`, `pytest.ini`
 - [x] `Makefile` (`test`, `test-fast`, `test-smoke`, `lint`, `typecheck`, `compile`)
@@ -46,12 +46,13 @@
 - [x] `sentiment_providers.py` — DailyFX, FXStreet, Investing.com RSS, Forex Factory RSS, NewsAPI (optional)
 - [x] `news_analyzer.py` — VADER + keyword forex sentiment scoring (`[-1, +1]`)
 - [x] `macro_sentiment.py` — DXY, US10Y, VIX, S&P 500, Gold-Silver ratio, Fed funds rate, rate differentials
+- [x] `price_streamer.py` — read-only OANDA v20 practice pricing-stream consumer + `StreamingPriceCache` (optional, wired into orchestrator/CLI); OHLCV candles still REST-polled
 
 ### Phase 3: Feature Engineering, Regime Detection & ML Stack
 - [x] `feature_engineer.py` — OHLCV validation, 70+ technical/microstructure/macro indicators, strictly causal
 - [x] `regime_detector.py` — 4-state Gaussian HMM (`TRENDING_UP`, `TRENDING_DOWN`, `SIDEWAYS`, `VOLATILE`, `UNKNOWN`)
 - [x] `meta_labeler.py` — XGBoost meta-labeler with exact 26 `FEATURE_NAMES` (Section 11), walk-forward CV (30 rounds)
-- [x] `ml_trainer.py` — PyTorch `LSTM`, `GRU`, `BiLSTM`, `Attention`, `ModelConfig`, chronological walk-forward, CPU-safe
+- [x] `ml_trainer.py` — PyTorch `LSTM`, `GRU`, `BiLSTM`, `Attention`, `ModelConfig`, chronological walk-forward, CPU-safe, `predict_with_uncertainty()` Monte-Carlo dropout bands
 - [x] `heterogeneous_ensemble.py` — `LSTMBaseLearner`, `XGBoostBaseLearner`, `TabNetBaseLearner`, `Ridge` meta-learner
 - [x] `conformal_prediction.py` — split/walk-forward conformal intervals at 95%
 - [x] `shap_explainer.py` — TreeExplainer/KernelExplainer feature attributions
@@ -60,7 +61,7 @@
 ### Phase 4: 15-Agent Council, Integrity Gate, Risk & Execution
 - [x] `ausight_ai/agents/seasonality_agent.py` — `WEEKLY_SEASONAL_BIAS` + EOM/overlap/Friday-squaring/quarter-end USD
 - [x] `ausight_ai/agents/pairs_trading_agent.py` — cointegration / spread z-score using `PAIR_MAP`
-- [x] `council_v2.py` — 15 agents across 4 committees (`Technical 1.0`, `ML 0.9`, `Execution 0.8`, `Sentiment 0.6`), `CouncilOrchestrator`, `CouncilSignal`, `AgentPerformance` auto-disable
+- [x] `council_v2.py` — 15 agents across 4 committees (`Technical 1.0`, `ML 0.9`, `Execution 0.8`, `Sentiment 0.6`), `CouncilOrchestrator`, `CouncilSignal`, `AgentPerformance` auto-disable; `DRLAgent` deterministic tabular Q-learning and `AdaptiveGAAgent` deterministic GA (implemented, edge unvalidated)
 - [x] `hierarchical_consensus_manager.py`, `dynamic_committee_weights.py`, `ensemble_diversity_tracker.py`
 - [x] `signal_integrity_gate.py` — 8 mandatory fail-closed checks + session/news-blackout/Friday-close checks + `MTF_RULES` + `REGIME_PERMISSIONS`
 - [x] `alpha_filters.py`, `signal_preprocessor.py`, `signal_generator.py`, `probation_manager.py`
@@ -70,7 +71,7 @@
 - [x] `slippage_model.py`, `order_executor.py`, `monitoring_system/execution_engine.py` (`PaperTradingEngine`)
 
 ### Phase 5: Persistence, Backtester, Orchestration, CLI & Dashboard
-- [x] `db_layer.py` — `DatabaseManager` (SQLite WAL default + TimescaleDB/asyncpg optional + sync wrapper + audit forensics tables)
+- [x] `db_layer.py` — `DatabaseManager` (SQLite WAL default + TimescaleDB/asyncpg optional with async repository methods, sync routing, SQLite fallback, audit forensics tables)
 - [x] `migrate_to_postgres.py`, `migrate_to_timescaledb.py`
 - [x] `backtester.py` — `SMAStrategy`, `RSIStrategy`, `MACDStrategy`, `CustomStrategy`, `AISignalStrategy`, `BacktestConfig`, `PerformanceMetrics` (all 16 metrics)
 - [x] `pair_report_generator.py`, `performance_profiler.py`, `report_writer.py`, `trading_orchestrator.py`
@@ -80,7 +81,7 @@
 
 ### Phase 6: Verification, Scripts, Tests (600+) & Documentation
 - [x] `scripts/` — `dependency_audit.py`, `import_smoke.py`, `benchmark_pipeline.py`
-- [x] `tests/` — 600+ pytest tests (unit, integration, property-based accounting, smoke tests in `tests/test_*_smoke.py`)
+- [x] `tests/` — 684 pytest tests (681 non-smoke + 3 smoke; unit, integration, property-based accounting, ML, Playwright browser E2E, audit/feature regression tests)
 - [x] `docs/` — architecture SVG/banner artwork
 - [x] All 17 mandatory docs (`README.md`, `ARCHITECTURE.md`, `INSTALLATION.md`, `CONFIGURATION.md`, `DATABASE.md`, `BACKTESTING.md`, `RISK_MANAGEMENT.md`, `MODEL_TRAINING.md`, `API.md`, `TROUBLESHOOTING.md`, `ROADMAP.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `RELEASE_NOTES.md`, `REMAINING_ISSUES.md`, `FINSIGHT_PARITY.md`)
 
@@ -105,14 +106,15 @@ pytest -m smoke
 mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_integrity_gate.py
 ```
 
-### Latest verification snapshot (2026-12-18)
+### Latest verification snapshot (2026-12-23)
 
 - `python -m compileall -q .` — pass
 - `ruff check .` — all checks passed
 - `mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_integrity_gate.py feed_health.py` — no issues (12 files)
-- `pytest -m "not smoke"` — 643 tests passed (unit, integration, property, ML; ML suite ~2.5 min on CPU)
-- `pytest -m smoke` — all 3 CLI/API smoke tests pass after `DatabaseManager` always initializes the local SQLite schema (fixes `no such table: forensics_events` when `DB_BACKEND=timescaledb` / `DATABASE_URL` env overrides are present)
-- Dashboard assets verified 100% local (no `http(s)://` references) and no broker order-submission endpoints exist
+- `pytest -m "not smoke"` — 681 tests passed (unit, integration, property, ML, timescale mock routing, streaming, remaining features, and Playwright browser E2E locally with Chromium; ~3 min on CPU)
+- `pytest -m smoke` — all 3 CLI/API smoke tests passed
+- Dashboard assets verified 100% local (no CDN) by browser E2E request capture and no broker order-submission endpoints exist
+- Open verification gap: live OANDA practice connectivity/credentials remains unverified in this environment (see `REMAINING_ISSUES.md`)
 
 ---
 
@@ -123,4 +125,4 @@ mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_int
 3. **Agent contract**: `agent.evaluate(df, context) -> AgentVote(agent_name, direction, confidence, reason, metadata)` where `direction in {"BUY", "SELL", "NEUTRAL"}` and `0.0 <= confidence <= 1.0`. Exceptions inside an agent return `NEUTRAL, 0.0` and log traceback.
 4. **Gate contract**: `SignalIntegrityGate.evaluate(signal, market_data, context) -> GateResult(passed, reasons, checks_passed, checks_failed, metadata)`. Always fail-closed.
 5. **Risk contract**: `RiskManager.evaluate_trade(...) -> RiskCheck(approved, recommended_size, recommended_lots, risk_score, violations, warnings, leverage_used, margin_required)`.
-6. **Paper-only invariant**: `PaperTradingEngine` never connects to any live or practice order-submission endpoint; OANDA is strictly read-only (`GET /v3/instruments/{instrument}/candles` and `/v3/accounts/{id}/pricing`).
+6. **Paper-only invariant**: `PaperTradingEngine` never connects to any live or practice order-submission endpoint; OANDA is strictly read-only (`GET /v3/instruments/{instrument}/candles`, `GET /v3/accounts/{id}/pricing`, and the read-only practice pricing stream `/v3/accounts/{id}/pricing/stream`).

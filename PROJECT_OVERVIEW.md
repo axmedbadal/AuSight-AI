@@ -107,14 +107,15 @@ All agents extend `BaseCouncilAgent` and return `AgentVote(agent_name, direction
 | Committee | Weight | Agents |
 |---|---|---|
 | **Technical** | 1.0 | `MomentumAgent`, `MeanReversionAgent`, `VolBreakoutAgent`, `ScalperAgent`, `PatternRecogAgent`, `SeasonalityAgent` |
-| **ML** | 0.9 | `PairsTradingAgent`, `DLAnalysisAgent`, `DRLAgent` (stub), `AdaptiveGAAgent` (stub) |
+| **ML** | 0.9 | `PairsTradingAgent`, `DLAnalysisAgent`, `DRLAgent` (deterministic tabular Q-learning), `AdaptiveGAAgent` (deterministic GA weight optimizer) |
 | **Execution** | 0.8 | `SmartRouterAgent`, `MarketMakerAgent`, `TWAPAgent`, `VWAPAgent` |
 | **Sentiment** | 0.6 | `SentimentAgent` |
 
 - **Hierarchical consensus:** committee votes aggregate into a final `CouncilSignal` using `HierarchicalConsensusManager`, with dynamic committee weights and diversity/herding tracking.
 - **Auto-disable:** after ≥30 signals, an agent whose gate-pass rate falls below `0.68` is disabled with a UTC timestamp and reason.
 - **Pair boosts:** `pair_strategy_boosts` in `config.json` boosts specific agents per instrument.
-- **Stubs disclosed:** `DRLAgent` delegates to MACD at reduced confidence; `AdaptiveGAAgent` delegates to RSI/MACD with regime gating. No DRL/GA policy is loaded.
+- **Implementation caveats:** `DRLAgent` is a deterministic tabular Q-learning policy (not a deep neural network) and `AdaptiveGAAgent` is a deterministic genetic-algorithm optimizer over indicator-signal weights; both are wired and report `stub: false`, but their out-of-sample edge has not been validated.
+- **Probation & retraining:** `AdaptiveRetrainingMonitor` enforces auto-disable and logs `RETRAIN_REQUIRED` forensic alerts; `ProbationManager` scales supporting agents to 0.5x size until they graduate (20 trades at >= 50% WR).
 
 ---
 
@@ -170,7 +171,7 @@ Any exception or missing/NaN data returns `passed=False`. Rejections are logged 
 | `adaptive_retraining.py` | Performance-decay detection, retraining trigger, agent auto-disable hook |
 
 **Leakage prevention:** chronological splits only, scaler fit on train folds only, purge/embargo around overlapping horizons, strictly causal features.
-**Note:** pre-trained weights are not shipped (`models/*.pt` git-ignored); operators train via `python main.py train` and calibrate the meta-labeler before forward paper sessions.
+**Uncertainty & smoke weights:** `MLTrainer.predict_with_uncertainty()` provides deterministic-seeded Monte-Carlo-dropout mean/std/lower/upper bands. `models/` ships synthetic smoke artifacts (`meta_labeler.json`, `xau_usd_lstm.pt`, metadata, and `models/README.md`) so inference paths work in a fresh checkout; they are **not** production-calibrated (the meta-labeler walk-forward was flagged `unstable=True`). Retrain on collected historical candles before forward paper sessions.
 
 ---
 
@@ -179,7 +180,7 @@ Any exception or missing/NaN data returns `passed=False`. Rejections are logged 
 - **`PaperTradingEngine`** (`monitoring_system/execution_engine.py`) simulates all fills, tracks open/closed positions, mark-to-market equity, and snapshots. It never calls any live/practice order-submission endpoint.
 - **`DatabaseManager`** (`db_layer.py`):
   - **SQLite WAL default** at `data/monitoring.db` (always schema-initialized).
-  - **TimescaleDB/PostgreSQL optional** (`DB_BACKEND=timescaledb` + `DATABASE_URL`), with hypertable initialization and migration scripts.
+  - **TimescaleDB/PostgreSQL optional** (`DB_BACKEND=timescaledb` + `DATABASE_URL`), with hypertable initialization, async repository methods routed by sync helpers, and SQLite fallback on failure.
   - Tables: `candles`, `signals`, `paper_trades`, `agent_performance`, `macro_cache`, `forensics_events`.
 - **Backtester** (`backtester.py`): `SMAStrategy`, `RSIStrategy`, `MACDStrategy`, `CustomStrategy`, `AISignalStrategy`, `BacktestConfig`, `PerformanceMetrics` with 16 FX metrics (total return, win rate, profit factor, Sharpe, max drawdown, etc.). Includes tests for zero look-ahead bias.
 
@@ -203,7 +204,8 @@ Any exception or missing/NaN data returns `passed=False`. Rejections are logged 
 | `GET` | `/api/signals?limit=50` | Recent persisted signal decisions |
 | `GET` | `/api/forensics?limit=100` | Auditable accept/reject timeline |
 | `GET` | `/api/trades` | Open/closed paper positions and persisted trades |
-| `GET` | `/api/agents` | 15 agents, committee, counts, gate pass rates, stub/disabled flags |
+| `GET` | `/api/agents` | 15 agents, committee, counts, gate pass rates, `stub: false`, disabled state, and probation weight multiplier |
+| `GET` | `/api/reports/pairs` | Per-instrument summary plus cross-pair correlation/backtest report |
 | `POST` | `/api/analyze/<symbol>?timeframe=15m` | Run one research/paper cycle and emit `signal_update` |
 | `POST` | `/api/backtest` | Run SMA/RSI/MACD backtest (`symbol`, `strategy`, `bars`) |
 | `GET` | `/api/backtest/results` | Recent backtest summaries |
@@ -313,7 +315,7 @@ make audit                    # dependency audit
 - `compileall`: pass
 - `ruff`: clean
 - `mypy`: clean across 12 typed source files
-- Non-smoke tests: **643 passing** (unit, integration, property, matrix, and ML stack)
+- Non-smoke tests: **681 passing** (unit, integration, property, matrix, ML stack, streaming, TimescaleDB mock routing, remaining features, and Playwright browser E2E locally with Chromium)
 - Smoke tests: **3 passing** (CLI help, CLI analyze + trade dry-run, dashboard routes/no-CDN)
 - Dashboard assets: 100% local; no real-money order endpoints
 - CI workflow (`.github/workflows/ci.yml`): lint, compile, typecheck, dependency audit, tests with TimescaleDB service, smoke tests, Docker build
@@ -322,14 +324,14 @@ make audit                    # dependency audit
 
 ## 13. Honest Implementation Status & Known Limitations
 
-- **Live council wiring note:** The design is a 15-agent council, and `CouncilOrchestrator` is implemented and wired through `trading_orchestrator.py`. `REMAINING_ISSUES.md` notes that any future lightweight runner must keep `CouncilOrchestrator` as the single source of truth rather than drifting to an inline council path.
-- **Runtime data mode:** The runtime currently polls market data via REST (`DataCollector.collect_ohlcv`); an OANDA streaming pricing consumer is not yet wired into the live loop.
-- **Untrained ML weights:** `MLTrainer`, `HeterogeneousEnsemble`, `ConformalPredictor`, and `MetaLabeler` are implemented and tested, but pre-trained weights are not shipped (`models/*.pt` is git-ignored). Train and calibrate before forward paper sessions.
-- **Explicit stubs:** `DRLAgent` and `AdaptiveGAAgent` delegate to MACD/RSI at reduced confidence; no RL or GA policy is loaded.
-- **Feed resilience:** RSS/economic calendar parsers fall back to deterministic schedules/empty lists on network failure; upstream schema changes require periodic verification.
-- **Account base currency:** `pip_definitions` assume USD-denominated paper equity; multi-currency base conversion is planned.
-- **Browser E2E:** Playwright browser tests skip automatically when Chromium is unavailable.
-- **Docker/CI:** Docker Compose and CI configs are present; full green status on remote GitHub runners depends on repository push and registry availability.
+- **Live council wiring:** The 15-agent `CouncilOrchestrator` across 4 committees is the actual default live path through `trading_orchestrator.py`; no separate 6-expert inline council exists.
+- **Runtime data mode:** An optional read-only OANDA v20 practice pricing stream (`price_streamer.py`) is wired into `main.py monitor`/`trade` and `TradingOrchestrator` as a tick cache when credentials are present; OHLCV candles still use REST polling (`DataCollector.collect_ohlcv`) with failover. Live OANDA practice connectivity remains unverified without real credentials.
+- **Shipped smoke weights:** `models/` ships synthetic smoke artifacts (`meta_labeler.json`, `xau_usd_lstm.pt` + metadata, model card). They verify load/inference/uncertainty paths but are not production-calibrated; retrain on real historical data before forward paper sessions.
+- **DRL/GA caveat:** `DRLAgent` is a deterministic tabular Q-learning policy and `AdaptiveGAAgent` is a deterministic GA weight optimizer; both are implemented and wired, but their out-of-sample edge is unvalidated.
+- **Feed resilience:** Forex Factory XML/RSS parsing and sentiment RSS parsing tolerate schema drift, empty/oversized payloads, and malformed entries; parsers fall back to deterministic schedules/empty lists on failure. Periodic live-feed verification is still recommended.
+- **Account base currency:** `account_currency` (default `USD`) with a static `fx_rates_usd_per_unit` table is supported in `PaperTradingEngine`, `RiskManager`, and `Backtester`; rates are not auto-refreshed from a live feed.
+- **Browser E2E:** `tests/test_browser_e2e.py` (marker `browser`) passes locally with Playwright + Chromium and skips automatically when unavailable.
+- **Docker/CI:** Docker Compose and CI configs are present; full green status on remote GitHub runners depends on repository push and registry availability. Local TimescaleDB async routing is mock-tested; live TimescaleDB is exercised by CI.
 
 See `REMAINING_ISSUES.md` for the full prioritized gap tracker.
 
@@ -337,15 +339,16 @@ See `REMAINING_ISSUES.md` for the full prioritized gap tracker.
 
 ## 14. Roadmap
 
-**Verified & implemented (v1.0.0):** 5-instrument FX/Gold universe with pip-aware accounting; multi-source failover data + fail-safe feed health; 24/5 sessions and economic calendar; 70+ causal indicators + HMM regime; 15-agent council; fail-closed gate, 7 breakers, leverage-aware risk; paper engine; ML stack; 16-metric backtester; SQLite/TimescaleDB persistence; CLI; zero-CDN dashboard.
+**Verified & implemented:** 5-instrument FX/Gold universe with pip-aware accounting; multi-source failover data + fail-safe feed health; 24/5 sessions and economic calendar; 70+ causal indicators + HMM regime; 15-agent council as the live path; fail-closed gate, 7 breakers, leverage-aware risk; paper engine; ML stack with MC-dropout uncertainty API; 16-metric backtester; SQLite/TimescaleDB persistence with async routing/fallback; optional OANDA practice pricing stream; configurable multi-currency paper accounting; CLI; zero-CDN dashboard; Playwright browser E2E suite.
 
 **Current priorities:**
 
-1. Complete a 3-month continuous forward paper-testing soak against OANDA v20 practice data.
-2. Ensure `CouncilOrchestrator` is the unified default live path across all monitoring entry points and train uncertainty heads.
-3. Add a live OANDA streaming price consumer to complement REST polling.
+1. Complete a 3-month continuous forward paper-testing soak against OANDA v20 practice data (requires operator credentials).
+2. Retrain and calibrate `MetaLabeler` and ML heads on real collected historical candles (shipped artifacts are synthetic smoke weights).
+3. Validate out-of-sample edge of `DRLAgent` and `AdaptiveGAAgent` against baselines.
+4. Refresh static `fx_rates_usd_per_unit` automatically or document a manual update cadence.
 
-**Planned research:** replace DRL/GA stubs with validated walk-forward implementations (or remove); expand calendar parsing with Trading Economics; add multi-currency account base conversion.
+**Planned research:** expand calendar parsing with Trading Economics; add a CI browser-runner job for Playwright; optional live FX-rate refresh for non-USD accounts.
 
 ---
 

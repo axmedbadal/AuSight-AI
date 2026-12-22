@@ -10,7 +10,13 @@ from typing import Any
 
 import numpy as np
 
-from ausight_ai.core.config import get_pip_definition, normalize_symbol
+from ausight_ai.core.config import (
+    CurrencyConverter,
+    get_account_currency,
+    get_currency_converter,
+    get_pip_definition,
+    normalize_symbol,
+)
 from circuit_breakers import CircuitBreakerManager
 from correlation_manager import CorrelationManager
 from portfolio_optimizer import PortfolioOptimizer
@@ -177,8 +183,21 @@ class PortfolioRiskMonitor:
         self.current_equity = initial_equity
         self.daily_start_equity = initial_equity
         self.weekly_start_equity = initial_equity
+        self._day_key: str | None = None
+        self._week_key: str | None = None
 
-    def update_equity(self, equity: float) -> None:
+    def update_equity(self, equity: float, now_utc: datetime | None = None) -> None:
+        """Update equity and re-anchor the daily/weekly loss baselines on period roll."""
+        ts = SessionClock.ensure_utc(now_utc)
+        day_key = ts.date().isoformat()
+        iso = ts.isocalendar()
+        week_key = f"{iso[0]}-W{iso[1]:02d}"
+        if self._day_key is None or day_key != self._day_key:
+            self.daily_start_equity = equity
+            self._day_key = day_key
+        if self._week_key is None or week_key != self._week_key:
+            self.weekly_start_equity = equity
+            self._week_key = week_key
         self.current_equity = equity
         self.peak_equity = max(self.peak_equity, equity)
 
@@ -212,6 +231,9 @@ class RiskManager:
         clock: SessionClock | None = None,
     ) -> None:
         self.config = config or {}
+        self.account_currency: str = get_account_currency(self.config)
+        self.converter: CurrencyConverter = get_currency_converter(self.config)
+        self.account_currency = self.converter.account_currency
         rm_cfg = self.config.get("risk_management", {})
         self.limits = limits or RiskLimits(
             max_position_size=float(self.config.get("max_position_size", 0.05)),
@@ -223,7 +245,8 @@ class RiskManager:
         self.breakers = breakers or CircuitBreakerManager(self.config, clock=self.clock)
         self.stop_manager = StopLossManager(self.config)
         self.corr_manager = CorrelationManager()
-        self.portfolio_monitor = PortfolioRiskMonitor(float(self.config.get("initial_capital", 100000.0)))
+        initial_equity_usd = self.converter.account_to_usd(float(self.config.get("initial_capital", 100000.0)))
+        self.portfolio_monitor = PortfolioRiskMonitor(initial_equity_usd)
 
     def evaluate_trade(
         self,
@@ -284,16 +307,19 @@ class RiskManager:
         ts = SessionClock.ensure_utc(now_utc)
         norm = normalize_symbol(symbol)
         pip_def = get_pip_definition(norm, self.config)
-        self.portfolio_monitor.update_equity(equity)
-
-        violations: list[str] = []
-        warnings: list[str] = []
-
         if direction not in {"BUY", "SELL"}:
-            violations.append(f"Invalid trade direction: {direction}")
+            violations = [f"Invalid trade direction: {direction}"]
+        else:
+            violations = []
+        warnings: list[str] = []
         if entry_price <= 0 or equity <= 0:
             violations.append("Entry price and equity must be positive")
             return RiskCheck(False, 0.0, 0.0, 1.0, violations, warnings, 0.0, 0.0)
+
+        # Exposure, sizing, and fx pip values are normalized to USD internally, then
+        # margin_required is reported back in the configured account base currency.
+        equity_usd = float(self.converter.account_to_usd(equity))
+        self.portfolio_monitor.update_equity(equity_usd, ts)
 
         # Circuit breakers
         cb_status = self.breakers.evaluate(
@@ -323,10 +349,10 @@ class RiskManager:
             float(self.config.get("risk_management", {}).get("max_risk_per_trade_pct", 0.02)),
             max(0.0025, kelly_f * 0.1),
         )
-        raw_units = PositionSizer.fixed_fractional_units(equity, risk_pct, entry_price, max(stop_pct, 1e-4))
+        raw_units = PositionSizer.fixed_fractional_units(equity_usd, risk_pct, entry_price, max(stop_pct, 1e-4))
         # Cap notional per instrument at max_position_size * equity * leverage_cap?
         # Keep margin/risk allocation bounded by max_position_size * leverage_cap while staying well under leverage cap
-        max_notional_by_pos = equity * self.limits.max_position_size * min(self.limits.leverage_cap, 10.0)
+        max_notional_by_pos = equity_usd * self.limits.max_position_size * min(self.limits.leverage_cap, 10.0)
         raw_notional = raw_units * entry_price
         if raw_notional > max_notional_by_pos:
             raw_units = max_notional_by_pos / entry_price
@@ -335,22 +361,26 @@ class RiskManager:
         # Check total exposure & correlated cluster exposure
         existing_total = sum(abs(v) for v in open_positions_notional.values())
         projected_total_notional = existing_total + raw_notional
-        leverage_used = projected_total_notional / equity
-        margin_required = raw_notional / self.limits.leverage_cap
+        leverage_used = projected_total_notional / equity_usd
+        margin_required = float(self.converter.usd_to_account(raw_notional / self.limits.leverage_cap))
 
         if leverage_used > self.limits.leverage_cap:
             violations.append(f"Leverage {leverage_used:.2f}x > cap {self.limits.leverage_cap:.1f}x")
 
         # Margin exposure checks (margin / equity)
-        total_margin_ratio = (projected_total_notional / self.limits.leverage_cap) / equity
+        total_margin_ratio = (projected_total_notional / self.limits.leverage_cap) / equity_usd
         if total_margin_ratio > self.limits.max_total_exposure:
             violations.append(
                 f"Total margin exposure {total_margin_ratio:.2%} > {self.limits.max_total_exposure:.0%}"
             )
 
-        projected_map = dict(open_positions_notional)
+        # Correlated-cluster exposure is measured in margin terms (notional / leverage cap),
+        # consistent with the total-margin exposure check above.
+        projected_map = {
+            sym: abs(val) / self.limits.leverage_cap for sym, val in open_positions_notional.items()
+        }
         projected_map[norm] = projected_map.get(norm, 0.0) + (raw_notional / self.limits.leverage_cap)
-        corr_exp = self.corr_manager.cluster_exposure_pct(norm, projected_map, equity)
+        corr_exp = self.corr_manager.cluster_exposure_pct(norm, projected_map, equity_usd)
         if corr_exp > self.limits.max_correlated_exposure:
             violations.append(
                 f"Correlated exposure {corr_exp:.2%} > {self.limits.max_correlated_exposure:.0%}"

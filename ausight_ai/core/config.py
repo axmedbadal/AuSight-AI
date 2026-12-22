@@ -18,6 +18,21 @@ DEFAULT_PIP_DEFINITIONS: dict[str, dict[str, float]] = {
     "AUD_USD": {"pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000.0, "default_spread_pips": 1.1},
 }
 
+DEFAULT_ACCOUNT_CURRENCY = "USD"
+
+# Static fallback conversion table: USD value of one unit of each currency.
+# Override per deployment with ``config.json -> "fx_rates_usd_per_unit"``.
+DEFAULT_FX_RATES_USD_PER_UNIT: dict[str, float] = {
+    "USD": 1.0,
+    "EUR": 1.10,
+    "GBP": 1.27,
+    "JPY": 0.0067,
+    "AUD": 0.66,
+    "CAD": 0.73,
+    "CHF": 1.12,
+    "NZD": 0.60,
+}
+
 SYMBOL_ALIASES: dict[str, str] = {
     "XAUUSD": "XAU_USD",
     "XAU/USD": "XAU_USD",
@@ -67,6 +82,117 @@ class PipDefinition:
         """Convert standard lots to position size in units (or oz for XAU_USD)."""
         return lots * self.lot_size
 
+    def pip_value_usd_per_lot_at(self, price: float) -> float:
+        """USD value of one pip per standard lot at ``price``.
+
+        Quote-USD instruments use the static ``pip_value_usd_per_lot``. USD-base instruments
+        (e.g. USD_JPY) have a pip value in the quote currency that must be converted to USD
+        with the prevailing exchange rate: ``pip_size * lot_size / price``.
+        """
+        return self.pip_value_per_lot_at(price, account_currency="USD")
+
+    def pip_value_per_lot_at(
+        self,
+        price: float,
+        account_currency: str = DEFAULT_ACCOUNT_CURRENCY,
+        converter: CurrencyConverter | None = None,
+    ) -> float:
+        """Value of one pip per standard lot in ``account_currency`` at ``price``.
+
+        Defaults to USD so existing callers are unchanged. For a non-USD account the
+        quote-currency pip value is converted through the configured ``CurrencyConverter``.
+        """
+        acct = (account_currency or DEFAULT_ACCOUNT_CURRENCY).upper()
+        conv = converter or CurrencyConverter(account_currency=acct)
+        quote = self.symbol.split("_")[1] if "_" in self.symbol else "USD"
+
+        if self.symbol.startswith("USD_") and price > 0:
+            value_quote = self.pip_size * self.lot_size
+            if acct == quote:
+                return float(value_quote)
+            value_usd = value_quote / price
+            if acct == "USD":
+                return float(value_usd)
+            return float(conv.convert(value_usd, "USD", acct))
+
+        if quote == acct:
+            return float(self.pip_value_usd_per_lot) if quote == "USD" else float(self.pip_size * self.lot_size)
+
+        value_usd = float(self.pip_value_usd_per_lot)
+        if quote != "USD":
+            value_usd = float(conv.convert(self.pip_size * self.lot_size, quote, "USD"))
+        if acct == "USD":
+            return value_usd
+        return float(conv.convert(value_usd, "USD", acct))
+
+
+class CurrencyConverter:
+    """Static FX converter using USD value per unit of currency.
+
+    Rates come from ``DEFAULT_FX_RATES_USD_PER_UNIT`` merged with the optional
+    ``fx_rates_usd_per_unit`` config block. This keeps paper-account conversion
+    deterministic and offline; production deployments can refresh the table from
+    a market-data feed.
+    """
+
+    def __init__(
+        self,
+        rates_usd_per_unit: dict[str, Any] | None = None,
+        account_currency: str = DEFAULT_ACCOUNT_CURRENCY,
+    ) -> None:
+        merged = dict(DEFAULT_FX_RATES_USD_PER_UNIT)
+        for code, rate in (rates_usd_per_unit or {}).items():
+            try:
+                val = float(rate)
+            except (TypeError, ValueError):
+                continue
+            if val > 0:
+                merged[str(code).upper()] = val
+        merged["USD"] = 1.0
+        self.rates_usd_per_unit: dict[str, float] = merged
+        self.account_currency: str = (account_currency or DEFAULT_ACCOUNT_CURRENCY).upper()
+
+    def rate(self, from_currency: str, to_currency: str) -> float:
+        """Return how many units of ``to_currency`` one unit of ``from_currency`` buys."""
+        src = (from_currency or "USD").upper()
+        dst = (to_currency or "USD").upper()
+        if src == dst:
+            return 1.0
+        if src not in self.rates_usd_per_unit:
+            raise ValueError(f"Unsupported currency: {src}")
+        if dst not in self.rates_usd_per_unit:
+            raise ValueError(f"Unsupported currency: {dst}")
+        return self.rates_usd_per_unit[src] / self.rates_usd_per_unit[dst]
+
+    def convert(self, amount: float, from_currency: str, to_currency: str) -> float:
+        """Convert ``amount`` from ``from_currency`` into ``to_currency``."""
+        return float(amount) * self.rate(from_currency, to_currency)
+
+    def usd_to_account(self, amount_usd: float) -> float:
+        return self.convert(amount_usd, "USD", self.account_currency)
+
+    def account_to_usd(self, amount: float) -> float:
+        return self.convert(amount, self.account_currency, "USD")
+
+
+def get_account_currency(config: dict[str, Any] | None = None) -> str:
+    """Return the configured paper-account base currency (default ``USD``)."""
+    raw = str((config or {}).get("account_currency", DEFAULT_ACCOUNT_CURRENCY) or DEFAULT_ACCOUNT_CURRENCY)
+    code = raw.strip().upper()
+    return code if len(code) == 3 and code.isalpha() else DEFAULT_ACCOUNT_CURRENCY
+
+
+def get_currency_converter(config: dict[str, Any] | None = None) -> CurrencyConverter:
+    """Build a ``CurrencyConverter`` for the configured account currency and rates."""
+    cfg = config or {}
+    acct = get_account_currency(cfg)
+    rates = cfg.get("fx_rates_usd_per_unit", {})
+    converter = CurrencyConverter(rates_usd_per_unit=rates if isinstance(rates, dict) else None, account_currency=acct)
+    if acct not in converter.rates_usd_per_unit:
+        # Unknown base currency: fall back to USD rather than crashing paper accounting.
+        converter.account_currency = DEFAULT_ACCOUNT_CURRENCY
+    return converter
+
 
 def normalize_symbol(symbol: str) -> str:
     """Normalize common forex/gold symbol formats to OANDA underscore style (e.g. ``EUR_USD``)."""
@@ -114,6 +240,8 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]
             "pip_definitions": DEFAULT_PIP_DEFINITIONS,
             "database": {"backend": "sqlite", "database_url": "", "db_path": "data/monitoring.db"},
             "initial_capital": 100000.0,
+            "account_currency": DEFAULT_ACCOUNT_CURRENCY,
+            "fx_rates_usd_per_unit": DEFAULT_FX_RATES_USD_PER_UNIT,
         }
 
     # Apply environment variable overrides

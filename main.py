@@ -19,7 +19,7 @@ import sys
 import time
 from typing import Any
 
-from ausight_ai.core.config import load_config, normalize_symbol
+from ausight_ai.core.config import get_pip_definition, load_config, normalize_symbol
 from backtester import AISignalStrategy, BacktestConfig, Backtester, MACDStrategy, RSIStrategy, SMAStrategy
 from data_collector import DataCollector
 from logging_config import configure_logging
@@ -46,7 +46,7 @@ def cmd_analyze(args: argparse.Namespace, config: dict[str, Any]) -> int:
     orch = TradingOrchestrator(config)
     sym = normalize_symbol(args.symbol or "XAU_USD")
     tf = args.timeframe or config.get("default_timeframe", "15m")
-    outcome = orch.run_symbol_cycle(sym, timeframe=tf, allow_synthetic_fallback=True)
+    outcome = orch.run_symbol_cycle(sym, timeframe=tf, allow_synthetic_fallback=True, bars=args.bars)
     sig = outcome.bundle.council_signal
     print(
         f"[ANALYZE] {sig.symbol} ({tf}) | source={outcome.data_source} | "
@@ -56,41 +56,68 @@ def cmd_analyze(args: argparse.Namespace, config: dict[str, Any]) -> int:
     return 0
 
 
-def cmd_monitor(args: argparse.Namespace, config: dict[str, Any]) -> int:
-    orch = TradingOrchestrator(config)
-    symbols = [normalize_symbol(args.symbol)] if args.symbol else list(config.get("fx_universe", ["XAU_USD"]))
-    tf = args.timeframe or config.get("default_timeframe", "15m")
-    cycles = args.cycles if args.cycles is not None else 1
-    interval = int(config.get("monitoring_interval", 30))
+def _start_stream(config: dict[str, Any]) -> tuple[Any, Any]:
+    """Start the optional OANDA practice pricing stream; returns ``(cache, runner_or_None)``."""
+    from price_streamer import StreamingPriceCache, create_stream_runner
 
-    for cycle in range(1, cycles + 1):
-        print(f"--- AuSight AI Monitor Cycle {cycle}/{cycles} (paper-only) ---")
-        for sym in symbols:
-            outcome = orch.run_symbol_cycle(sym, timeframe=tf, allow_synthetic_fallback=True)
-            sig = outcome.bundle.council_signal
-            print(
-                f"  {sym}: dir={sig.direction} conf={sig.confidence:.2f} "
-                f"gate={'PASS' if outcome.bundle.gate_result.passed else 'REJECT'} "
-                f"exec={'OPEN' if outcome.execution.executed else 'NONE'}"
-            )
-        if cycle < cycles:
-            time.sleep(min(interval, args.sleep_cap))
-    return 0
+    cache = StreamingPriceCache()
+    runner = create_stream_runner(config, cache=cache)
+    if runner is None:
+        return cache, None
+    try:
+        runner.start()
+        print("[STREAM] OANDA practice pricing stream active")
+        return cache, runner
+    except Exception as exc:
+        print(f"[STREAM] unavailable ({exc}); falling back to REST bars")
+        return cache, None
+
+
+def cmd_monitor(args: argparse.Namespace, config: dict[str, Any]) -> int:
+    cache, runner = _start_stream(config)
+    try:
+        orch = TradingOrchestrator(config, price_cache=cache)
+        symbols = [normalize_symbol(args.symbol)] if args.symbol else list(config.get("fx_universe", ["XAU_USD"]))
+        tf = args.timeframe or config.get("default_timeframe", "15m")
+        cycles = args.cycles if args.cycles is not None else 1
+        interval = int(config.get("monitoring_interval", 30))
+
+        for cycle in range(1, cycles + 1):
+            print(f"--- AuSight AI Monitor Cycle {cycle}/{cycles} (paper-only) ---")
+            for sym in symbols:
+                outcome = orch.run_symbol_cycle(sym, timeframe=tf, allow_synthetic_fallback=True, bars=args.bars)
+                sig = outcome.bundle.council_signal
+                print(
+                    f"  {sym}: dir={sig.direction} conf={sig.confidence:.2f} "
+                    f"gate={'PASS' if outcome.bundle.gate_result.passed else 'REJECT'} "
+                    f"exec={'OPEN' if outcome.execution.executed else 'NONE'}"
+                )
+            if cycle < cycles:
+                time.sleep(min(interval, args.sleep_cap))
+        return 0
+    finally:
+        if runner is not None:
+            runner.stop()
 
 
 def cmd_trade(args: argparse.Namespace, config: dict[str, Any]) -> int:
     if not args.dry_run and not args.test:
         print("Refusing live trade mode: AuSight AI is paper-trading only. Pass --test --dry-run.")
         return 1
-    orch = TradingOrchestrator(config)
-    sym = normalize_symbol(args.symbol or "EUR_USD")
-    outcome = orch.run_symbol_cycle(sym, timeframe=args.timeframe or "15m", allow_synthetic_fallback=True)
-    snap = orch.paper_engine.snapshot()
-    print(
-        f"[PAPER-TRADE] {sym}: executed={outcome.execution.executed} "
-        f"reason={outcome.execution.reason} | equity=${snap.equity:,.2f}"
-    )
-    return 0
+    cache, runner = _start_stream(config)
+    try:
+        orch = TradingOrchestrator(config, price_cache=cache)
+        sym = normalize_symbol(args.symbol or "EUR_USD")
+        outcome = orch.run_symbol_cycle(sym, timeframe=args.timeframe or "15m", allow_synthetic_fallback=True, bars=args.bars)
+        snap = orch.paper_engine.snapshot()
+        print(
+            f"[PAPER-TRADE] {sym}: executed={outcome.execution.executed} "
+            f"reason={outcome.execution.reason} | equity=${snap.equity:,.2f}"
+        )
+        return 0
+    finally:
+        if runner is not None:
+            runner.stop()
 
 
 def cmd_backtest(args: argparse.Namespace, config: dict[str, Any]) -> int:
@@ -125,13 +152,46 @@ def cmd_backtest(args: argparse.Namespace, config: dict[str, Any]) -> int:
 def cmd_train(args: argparse.Namespace, config: dict[str, Any]) -> int:
     # Lazy ML imports so CLI startup stays fast (Section 22)
     from feature_engineer import FeatureEngineer
-    from ml_trainer import MLTrainer, ModelConfig
 
     sym = normalize_symbol(args.symbol or "XAU_USD")
     tf = args.timeframe or config.get("default_timeframe", "15m")
     df = DataCollector.generate_synthetic_ohlcv(sym, timeframe=tf, bars=max(args.bars, 320))
     fe = FeatureEngineer(config)
     feat_df = fe.build_features(df, symbol=sym)
+
+    if args.model_type == "meta":
+        from meta_labeler import MetaLabeler
+
+        pip_def = get_pip_definition(sym, config)
+        rm = config.get("risk_management", {})
+        sl_pips = float(rm.get("stop_loss_pips", {}).get(sym, 30.0))
+        tp_pips = float(rm.get("take_profit_pips", {}).get(sym, 60.0))
+        last_close = float(feat_df["close"].iloc[-1])
+        max_hold = int(config.get("win_definition", {}).get("max_holding_candles", 24))
+        # Causal trend proxy (fast/slow EMA spread) so both long and short outcomes are labeled
+        directions = (
+            feat_df["ema_cross_5_20"].map(lambda v: "SELL" if float(v) < 0.0 else "BUY")
+            if "ema_cross_5_20" in feat_df.columns
+            else None
+        )
+        labels = MetaLabeler.compute_triple_barrier_labels(
+            feat_df,
+            tp_pct=(tp_pips * pip_def.pip_size) / last_close if last_close > 0 else 0.004,
+            sl_pct=(sl_pips * pip_def.pip_size) / last_close if last_close > 0 else 0.002,
+            max_holding_candles=max_hold,
+            directions=directions,
+        )
+        ml = MetaLabeler(config)
+        report = ml.train(feat_df, labels)
+        saved = ml.save() if ml.model is not None else None
+        print(
+            f"[TRAIN] {sym} meta-labeler rounds={report.rounds_completed} "
+            f"mean_wr={report.mean_win_rate:.3f} unstable={report.flagged_unstable} "
+            f"saved={saved}"
+        )
+        return 0
+
+    from ml_trainer import MLTrainer, ModelConfig
 
     m_cfg = ModelConfig(
         model_type=args.model_type,
@@ -169,7 +229,12 @@ def build_parser() -> argparse.ArgumentParser:
         if mode_name == "backtest":
             p.add_argument("--strategy", default="sma", choices=["sma", "rsi", "macd", "ai"])
         if mode_name == "train":
-            p.add_argument("--model-type", default="lstm", choices=["lstm", "gru", "bilstm", "attention"])
+            p.add_argument(
+                "--model-type",
+                default="lstm",
+                choices=["lstm", "gru", "bilstm", "attention", "meta"],
+                help="Neural architecture or 'meta' for the XGBoost meta-labeler",
+            )
             p.add_argument("--epochs", type=int, default=8)
     return parser
 

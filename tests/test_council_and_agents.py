@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -63,17 +62,22 @@ def test_failing_agent_contributes_neutral_vote(app_config: dict, sample_ohlcv: 
     assert first_vote.confidence == 0.0
 
 
-def test_drl_and_adaptive_ga_are_explicit_stubs(caplog: pytest.LogCaptureFixture, sample_ohlcv: pd.DataFrame) -> None:
-    DRLAgent._warned = False
-    AdaptiveGAAgent._warned = False
-    with caplog.at_level(logging.WARNING):
-        d1, c1, r1 = DRLAgent().evaluate(sample_ohlcv)
-        d2, c2, r2 = AdaptiveGAAgent().evaluate(sample_ohlcv, {"regime": "TRENDING_UP"})
-    assert "stub" in r1
-    assert "stub" in r2
-    assert c1 <= 0.5
-    assert c2 <= 0.5
-    assert any("STUB" in rec.message for rec in caplog.records)
+def test_drl_and_adaptive_ga_implemented_policies(sample_ohlcv: pd.DataFrame) -> None:
+    drl = DRLAgent()
+    ga = AdaptiveGAAgent()
+    d1, c1, r1 = drl.evaluate(sample_ohlcv)
+    d2, c2, r2 = ga.evaluate(sample_ohlcv, {"regime": "TRENDING_UP"})
+    assert d1 in {"BUY", "SELL", "NEUTRAL"} and 0.0 <= c1 <= 0.85
+    assert d2 in {"BUY", "SELL", "NEUTRAL"} and 0.0 <= c2 <= 0.85
+    assert "stub" not in r1.lower() and "q_learning" in r1
+    assert "stub" not in r2.lower() and "ga_" in r2
+    # Deterministic: repeated evaluation on identical data yields the same vote
+    assert DRLAgent().evaluate(sample_ohlcv)[:2] == (d1, c1)
+    assert AdaptiveGAAgent().evaluate(sample_ohlcv, {"regime": "TRENDING_UP"})[:2] == (d2, c2)
+    # Insufficient history degrades to NEUTRAL rather than raising
+    short = sample_ohlcv.head(20)
+    assert DRLAgent().evaluate(short)[0] == "NEUTRAL"
+    assert AdaptiveGAAgent().evaluate(short)[0] == "NEUTRAL"
 
 
 def test_agent_auto_disable_triggers_below_threshold_after_30_signals(app_config: dict) -> None:

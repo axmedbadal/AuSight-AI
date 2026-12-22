@@ -11,7 +11,13 @@ import numpy as np
 import pandas as pd
 
 from ausight_ai.core import indicators as ind
-from ausight_ai.core.config import get_pip_definition, normalize_symbol
+from ausight_ai.core.config import (
+    CurrencyConverter,
+    get_account_currency,
+    get_currency_converter,
+    get_pip_definition,
+    normalize_symbol,
+)
 from slippage_model import AdaptiveSlippageModel
 
 
@@ -170,6 +176,9 @@ class Backtester:
         self.app_config = app_config or {}
         self.bt_config = bt_config or BacktestConfig()
         self.slippage = AdaptiveSlippageModel(self.app_config)
+        self.account_currency: str = get_account_currency(self.app_config)
+        self.converter: CurrencyConverter = get_currency_converter(self.app_config)
+        self.account_currency = self.converter.account_currency
 
     def run(
         self,
@@ -207,11 +216,13 @@ class Backtester:
 
             # 1. Fill pending signal from previous bar's close at current bar's open
             if open_pos is None and pending_signal in {"BUY", "SELL"}:
-                notional = capital * self.bt_config.position_size_pct * self.bt_config.leverage
-                slip = self.slippage.estimate(norm, pending_signal, open_px, notional, capital)
-                units = notional / slip.fill_price
+                notional_acct = capital * self.bt_config.position_size_pct * self.bt_config.leverage
+                notional_usd = float(self.converter.account_to_usd(notional_acct))
+                equity_usd = float(self.converter.account_to_usd(capital))
+                slip = self.slippage.estimate(norm, pending_signal, open_px, notional_usd, equity_usd)
+                units = notional_usd / slip.fill_price
                 lots = pip_def.units_to_lots(units)
-                entry_fee = notional * self.bt_config.commission_pct
+                entry_fee = float(self.converter.usd_to_account(notional_usd * self.bt_config.commission_pct))
                 open_pos = {
                     "direction": pending_signal,
                     "entry_idx": i,
@@ -221,7 +232,9 @@ class Backtester:
                     "sl": slip.fill_price - sl_dist if pending_signal == "BUY" else slip.fill_price + sl_dist,
                     "tp": slip.fill_price + tp_dist if pending_signal == "BUY" else slip.fill_price - tp_dist,
                     "entry_fee": entry_fee,
-                    "entry_slip_cost": notional * (slip.slippage_bps / 10000.0),
+                    "entry_slip_cost": float(
+                        self.converter.usd_to_account(notional_usd * (slip.slippage_bps / 10000.0))
+                    ),
                 }
                 pending_signal = "NEUTRAL"
 
@@ -252,18 +265,29 @@ class Backtester:
 
                 if exit_px is not None:
                     exit_dir = "SELL" if d == "BUY" else "BUY"
-                    notional = open_pos["units"] * exit_px
-                    slip_exit = self.slippage.estimate(norm, exit_dir, exit_px, notional, capital)
-                    exit_fee = notional * self.bt_config.commission_pct
+                    notional_usd = open_pos["units"] * exit_px
+                    equity_usd = float(self.converter.account_to_usd(capital))
+                    slip_exit = self.slippage.estimate(norm, exit_dir, exit_px, notional_usd, equity_usd)
+                    exit_fee = float(self.converter.usd_to_account(notional_usd * self.bt_config.commission_pct))
                     signed_diff = (
                         (slip_exit.fill_price - open_pos["entry_price"])
                         if d == "BUY"
                         else (open_pos["entry_price"] - slip_exit.fill_price)
                     )
                     pips = signed_diff / pip_def.pip_size
-                    gross_pnl = pips * pip_def.pip_value_usd_per_lot * open_pos["lots"]
+                    gross_pnl = (
+                        pips
+                        * pip_def.pip_value_per_lot_at(
+                            open_pos["entry_price"],
+                            account_currency=self.account_currency,
+                            converter=self.converter,
+                        )
+                        * open_pos["lots"]
+                    )
                     total_fees = open_pos["entry_fee"] + exit_fee
-                    total_slip = open_pos["entry_slip_cost"] + notional * (slip_exit.slippage_bps / 10000.0)
+                    total_slip = open_pos["entry_slip_cost"] + float(
+                        self.converter.usd_to_account(notional_usd * (slip_exit.slippage_bps / 10000.0))
+                    )
                     net_pnl = gross_pnl - total_fees
                     capital += net_pnl
                     trades.append(

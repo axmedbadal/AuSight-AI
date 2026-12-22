@@ -317,6 +317,8 @@ class DataCollector:
             start_t = time.perf_counter()
             try:
                 df, spread_bps = fn(norm_symbol, timeframe, count)
+                if df is None or df.empty:
+                    raise RuntimeError(f"{source} returned empty OHLCV data for {norm_symbol} ({timeframe})")
                 elapsed_ms = (time.perf_counter() - start_t) * 1000.0
                 self.health.record_success(source, latency_ms=elapsed_ms)
                 return CollectionResult(

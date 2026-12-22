@@ -9,7 +9,8 @@ This document maps every FinSight-AI module into AuSight AI, specifying which co
 | Module | Purpose |
 |---|---|
 | `session_clock.py` | 24/5 FX session clock (Asian, London, NY, London/NY overlap, Friday close blackout, Sunday open) |
-| `economic_calendar.py` | High-impact macro event tracker (NFP, CPI, FOMC, ECB, BoE, BoJ + Forex Factory RSS) and blackout windows |
+| `economic_calendar.py` | High-impact macro event tracker (NFP, CPI, FOMC, ECB, BoE, BoJ + Forex Factory RSS/XML) and blackout windows |
+| `price_streamer.py` | Read-only OANDA v20 practice pricing-stream consumer (newline-delimited HTTP) + thread-safe tick cache; no order endpoints |
 
 ---
 
@@ -17,7 +18,7 @@ This document maps every FinSight-AI module into AuSight AI, specifying which co
 
 | Module | Forex Adaptation |
 |---|---|
-| `config.json` & `ausight_ai/core/config.py` | Replaced crypto pairs with `fx_universe` (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`), added `pip_definitions`, `sessions`, `economic_events`, `pair_strategy_boosts`, `leverage_cap: 30` |
+| `config.json` & `ausight_ai/core/config.py` | Replaced crypto pairs with `fx_universe` (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`), added `pip_definitions`, `sessions`, `economic_events`, `pair_strategy_boosts`, `leverage_cap: 30`, plus `account_currency`/`fx_rates_usd_per_unit` multi-currency conversion and `streaming` settings |
 | `data_collector.py` | Replaced crypto exchanges with OANDA v20 REST (practice) -> Twelve Data -> Yahoo Finance FX -> Alpha Vantage FX failover |
 | `sentiment_providers.py` & `news_analyzer.py` | Replaced crypto feeds with DailyFX, FXStreet, Investing.com RSS, Forex Factory calendar, and FX keyword lexicon |
 | `macro_sentiment.py` | Added DXY (`DX-Y.NYB`), US 10Y (`^TNX`), VIX (`^VIX`), S&P 500 (`^GSPC`), Gold-Silver ratio, Fed funds rate, and policy rate differentials |
@@ -46,7 +47,7 @@ This document maps every FinSight-AI module into AuSight AI, specifying which co
 | `hierarchical_consensus_manager.py`, `dynamic_committee_weights.py`, `ensemble_diversity_tracker.py` | Committee aggregation, dynamic weights, entropy & herding |
 | `alpha_filters.py`, `signal_preprocessor.py`, `signal_generator.py`, `probation_manager.py` | Signal preprocessing, post-gate filters, probation scaling |
 | `portfolio_optimizer.py` | SLSQP risk parity & inverse-volatility allocation |
-| `db_layer.py`, `migrate_to_postgres.py`, `migrate_to_timescaledb.py` | SQLite WAL default + TimescaleDB hypertables |
+| `db_layer.py`, `migrate_to_postgres.py`, `migrate_to_timescaledb.py` | SQLite WAL default + TimescaleDB hypertables with async repository routing and SQLite fallback |
 | `monitoring_system/monitoring_api.py` & static UI | Flask + Socket.IO 9-view zero-CDN dashboard |
 | `main.py`, `trading_orchestrator.py`, `order_executor.py`, `report_writer.py`, `pair_report_generator.py`, `performance_profiler.py`, `feed_health.py`, `logging_config.py` | CLI modes, end-to-end orchestration, reporting, profiling, feed health, logging |
 
@@ -99,7 +100,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `signal_integrity_gate.py` | Adapted | `signal_integrity_gate.py` (8 fail-closed checks + session/news/Friday-close rules) |
 | `signal_preprocessor.py` | Mirrored | `signal_preprocessor.py` |
 | `slippage_model.py` | Adapted | `slippage_model.py` (FX pip spreads, adaptive impact capped at 25 bps) |
-| `trading_orchestrator.py` | Adapted | `trading_orchestrator.py` (paper-only orchestration, OANDA read-only feed) |
+| `trading_orchestrator.py` | Adapted | `trading_orchestrator.py` (paper-only orchestration, OANDA read-only feed + optional streaming cache, probation/retraining wiring) |
 | `admin.py` | Not mirrored | FinSight unified admin CLI wrapper; AuSight exposes operations via `main.py` CLI modes |
 | `config_schema.py` | Not mirrored as standalone module | AuSight validates/loads config in `ausight_ai/core/config.py`; no Pydantic dependency added |
 | `demo_main.py` | Not mirrored | FinSight demo/driver script; AuSight uses `main.py` CLI and tests |
@@ -108,7 +109,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `onchain_data.py` | Not mirrored | Crypto on-chain data has no forex/gold analogue; forbidden by "Forex != Crypto" rule |
 | `whale_tracker.py` | Not mirrored | Crypto whale tracking has no forex/gold analogue; forbidden by "Forex != Crypto" rule |
 | `voice_insights.py` | Not mirrored | FinSight natural-language system-status narration; out of scope for AuSight research dashboard |
-| `ws_streamer.py` | Not mirrored | Binance crypto WebSocket consumer; replaced by REST polling + Socket.IO dashboard push (tracked in `REMAINING_ISSUES.md`) |
+| `ws_streamer.py` | Adapted (new module) | Binance crypto WebSocket consumer replaced by read-only OANDA v20 practice pricing stream in `price_streamer.py` (optional tick cache) + REST OHLCV polling + Socket.IO dashboard push |
 | `signal_replay_validator.py` | Not mirrored | FinSight manual replay helper; AuSight uses forensics persistence (`db_layer.py`) and pytest |
 | `validate_docs.py`, `analyze_load.py`, `analyze_pylint.py`, `api_integration_validation.py`, `download_libs.py`, `do_commit.py`, `focused_validation.py`, `hmm_regime_benchmark.py`, `manual_test_error_handling.py`, `run_browser_benchmarks.py`, `simple_test.py` | Not mirrored | FinSight maintenance/benchmark one-off scripts; AuSight equivalents live in `scripts/` (`dependency_audit.py`, `import_smoke.py`, `benchmark_pipeline.py`) and `tests/` |
 
@@ -118,7 +119,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 |---|---|---|
 | `finsight_ai/main.py` | Adapted | `main.py` (CLI entry point) |
 | `finsight_ai/agents/base_agent.py` | Adapted | `council_v2.py` agent base + 15 agent classes |
-| `finsight_ai/agents/trend_agent.py`, `mean_reversion_agent.py`, `volatility_agent.py`, `analysis_agent.py`, `prediction_agent.py`, `recommendation_agent.py` | Adapted | 6-expert committee agents inside `council_v2.py` (15-agent total council) |
+| `finsight_ai/agents/trend_agent.py`, `mean_reversion_agent.py`, `volatility_agent.py`, `analysis_agent.py`, `prediction_agent.py`, `recommendation_agent.py` | Adapted | Analogous committee agents inside the 15-agent `council_v2.py` `CouncilOrchestrator`; no separate 6-expert inline council exists |
 | `finsight_ai/agents/consensus_manager.py` | Mirrored/Adapted | `hierarchical_consensus_manager.py` + `council_v2.py` |
 | `finsight_ai/agents/seasonality_agent.py` | Adapted | `ausight_ai/agents/seasonality_agent.py` (FX weekly/EOM/quarter-end/Friday close) |
 | `finsight_ai/agents/pairs_trading_agent.py` | Adapted | `ausight_ai/agents/pairs_trading_agent.py` (FX `PAIR_MAP`) |
@@ -139,7 +140,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `error_handling/` package (`config_manager.py`, `exceptions`, `recovery`, `monitoring`, `utils`) | Not mirrored as a package | AuSight enforces fail-closed exception handling in `signal_integrity_gate.py`, `risk_manager.py`, `circuit_breakers.py`, `feed_health.py`, and structured logging in `logging_config.py` |
 | `scripts/audit_dependencies.py`, `import_smoke.py` | Adapted | `scripts/dependency_audit.py`, `scripts/import_smoke.py` |
 | `scripts/benchmark.py`, `scripts/check_secrets_scan.py`, `scripts/make_social_preview.py` | Not mirrored | AuSight uses `scripts/benchmark_pipeline.py`, `.dockerignore`/git hygiene, and local `docs/` artwork |
-| `tests/` (FinSight suite) | New suite | AuSight `tests/` with 643 non-smoke + 3 smoke tests (domain-specific, paper-trading, property-based accounting) |
+| `tests/` (FinSight suite) | New suite | AuSight `tests/` with 681 non-smoke + 3 smoke tests (domain-specific, paper-trading, property-based accounting, audit/feature regression, Playwright browser E2E) |
 | `session_clock.py` | New (AuSight only) | 24/5 FX session clock (Asian/London/NY/Overlap, Friday blackout, Sunday open) |
 | `economic_calendar.py` | New (AuSight only) | NFP/CPI/FOMC/ECB/BoE/BoJ events, Forex Factory RSS, 30-minute blackout windows |
 | `trading_orchestrator.py` | Adapted | `trading_orchestrator.py` |
