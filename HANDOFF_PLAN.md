@@ -40,10 +40,10 @@
 - [x] `logging_config.py` — structured logging (`LOG_LEVEL` env override)
 - [x] `ausight_ai/__init__.py`, `ausight_ai/core/config.py`, `ausight_ai/core/indicators.py`
 - [x] `session_clock.py` — UTC session detector, overlap flag, Friday-close proximity, weekend check
-- [x] `economic_calendar.py` — NFP/FOMC/CPI/ECB/BoE/BoJ schedule + Forex Factory RSS / Trading Economics parser + blackout checker
+- [x] `economic_calendar.py` — NFP/FOMC/CPI/ECB/BoE/BoJ schedule + free Forex Factory RSS + blackout checker
 - [x] `feed_health.py` — fail-safe `DEGRADED` default until fresh bar/tick arrives
-- [x] `data_collector.py` — priority failover (`oanda` -> `twelvedata` -> `yahoo` -> `alpha_vantage`), OHLCV normalization
-- [x] `sentiment_providers.py` — DailyFX, FXStreet, Investing.com RSS, Forex Factory RSS, NewsAPI (optional)
+- [x] `data_collector.py` — free-only priority failover (`oanda` -> `yahoo`) with synthetic offline fallback, OHLCV normalization
+- [x] `sentiment_providers.py` — free/keyless DailyFX, FXStreet, Investing.com, Forex Factory RSS
 - [x] `news_analyzer.py` — VADER + keyword forex sentiment scoring (`[-1, +1]`)
 - [x] `macro_sentiment.py` — DXY, US10Y, VIX, S&P 500, Gold-Silver ratio, Fed funds rate, rate differentials
 - [x] `price_streamer.py` — read-only OANDA v20 practice pricing-stream consumer + `StreamingPriceCache` (optional, wired into orchestrator/CLI); OHLCV candles still REST-polled
@@ -120,7 +120,7 @@ mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_int
 
 ## 4. Key Contracts Between Modules (Do Not Break)
 
-1. **`ausight_ai.core.config.load_config(path="config.json") -> dict[str, Any]`**: Loads JSON and applies env overrides (`DATABASE_URL`, `DB_BACKEND`, `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, `TWELVEDATA_API_KEY`, `ALPHAVANTAGE_API_KEY`, `AUSIGHT_SECRET_KEY`, `NEWSAPI_KEY`, `LOG_LEVEL`).
+1. **`ausight_ai.core.config.load_config(path="config.json") -> dict[str, Any]`**: Loads JSON and applies env overrides (`DATABASE_URL`, `DB_BACKEND`, `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, `AUSIGHT_SECRET_KEY`, `LOG_LEVEL`). No paid or key-based provider variables exist.
 2. **OHLCV DataFrame contract**: Columns `["timestamp", "open", "high", "low", "close", "volume"]` (or UTC `DatetimeIndex` + OHLCV columns); `timestamp` is timezone-aware UTC.
 3. **Agent contract**: `agent.evaluate(df, context) -> AgentVote(agent_name, direction, confidence, reason, metadata)` where `direction in {"BUY", "SELL", "NEUTRAL"}` and `0.0 <= confidence <= 1.0`. Exceptions inside an agent return `NEUTRAL, 0.0` and log traceback.
 4. **Gate contract**: `SignalIntegrityGate.evaluate(signal, market_data, context) -> GateResult(passed, reasons, checks_passed, checks_failed, metadata)`. Always fail-closed.

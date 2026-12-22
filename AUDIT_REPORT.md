@@ -23,7 +23,7 @@ Findings marked **[verified]** were reproduced by executing the code.
 | M7 | fixed | `mark_to_market` accepts bar `highs`/`lows`; SL/TP exit at stop/limit level |
 | M8 | partially | `limit`/`bars` clamped; auth left to the operator (localhost tool, documented below) |
 | M9 | fixed | compose passes env vars with defaults (no `.env` required); TimescaleDB init at app startup |
-| Low 1-10 | partially | Fixed: 2 (RSS/FF timeouts), 3 (regime refit), 4 (`spread_pips` wired into council context; `PairsTradingAgent` still uses its self fallback when the caller does not pass `peer_frames`), 6 (dead health monitor removed), 7 (`compute_triple_barrier_labels` supports short barriers via `directions`; meta CLI training labels both sides using a causal EMA proxy), 10 (empty provider frames are rejected and fail over). Kept/documented: 1 (mypy scope; `types-requests` is in `requirements-dev.txt`), 5 (dead config keys kept for compatibility), 8 (wired in the 2026-12-23 follow-up: `AdaptiveRetrainingMonitor`, `ProbationManager`, `PairReportGenerator`), 9 (Alpha Vantage FX has no XAU pair) |
+| Low 1-10 | partially | Fixed: 2 (RSS/FF timeouts), 3 (regime refit), 4 (`spread_pips` wired into council context; `PairsTradingAgent` still uses its self fallback when the caller does not pass `peer_frames`), 6 (dead health monitor removed), 7 (`compute_triple_barrier_labels` supports short barriers via `directions`; meta CLI training labels both sides using a causal EMA proxy), 10 (empty provider frames are rejected and fail over). Kept/documented: 1 (mypy scope; `types-requests` is in `requirements-dev.txt`), 5 (dead config keys kept for compatibility), 8 (wired in the 2026-12-23 follow-up: `AdaptiveRetrainingMonitor`, `ProbationManager`, `PairReportGenerator`), 9 (resolved by removing key-based fallback providers in the zero-key cleanup) |
 
 Regression coverage: `tests/test_audit_fixes.py` (6 tests) and `tests/test_audit_wiring.py` (11 tests).
 
@@ -125,8 +125,8 @@ Fix: compare against the bar interval (e.g. `max_stale = 1.5 × tf_minutes`) rat
 6. `monitoring_api.create_app` builds `health_monitor = FeedHealthMonitor()` (line 49) that is never used; `/api/health` reads `orchestrator.collector.health` instead.
 7. `MetaLabeler.compute_triple_barrier_labels` is long-only (TP above, SL below); SELL outcomes are not labeled — biases the meta model toward long success.
 8. Unwired modules: `adaptive_retraining.py`, `probation_manager.py`, `pair_report_generator.py` are implemented and tested but never imported by the runtime.
-9. `DataCollector._fetch_alpha_vantage` splits `XAU_USD` → `from_symbol=XAU`; Alpha Vantage FX has no XAU pair, so that provider can never serve the gold symbol (fails over to synthetic).
-10. A provider returning a 0-row DataFrame (e.g. Twelve Data `values: []`) is recorded as HEALTHY in `collect_ohlcv` (`data_collector.py:319-329`).
+9. (Resolved) Key-based fallback providers were removed in the zero-key cleanup; only OANDA practice, Yahoo Finance, and synthetic fallback remain.
+10. A provider returning a 0-row DataFrame is recorded as HEALTHY in `collect_ohlcv` (`data_collector.py:319-329`). (Fixed: empty provider frames are rejected and fail over.)
 
 ---
 

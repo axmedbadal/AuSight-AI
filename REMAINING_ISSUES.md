@@ -19,9 +19,13 @@ In accordance with AuSight AI's transparency policy, known gaps and stubs are tr
 6. **Browser End-to-End Tests Skip Without Playwright/Chromium**
    - `tests/test_browser_e2e.py` (marker `browser`) passes locally when Playwright + Chromium are installed and skips cleanly otherwise. A CI browser runner requires Playwright browser installation.
 7. **Live News Sentiment Remains Opt-In**
-   - `SentimentAgent` live RSS/NewsAPI sentiment is implemented but disabled by default (`config.json -> "news_sentiment_enabled": true` enables it with a 15-minute cache) so offline/test runs never block on RSS feeds.
+   - `SentimentAgent` live RSS sentiment is implemented using free, keyless public feeds and disabled by default (`config.json -> "news_sentiment_enabled": true` enables it with a 15-minute cache) so offline/test runs never block on RSS feeds.
 
 ---
+
+## Resolved in the 2026-12-23 Zero-Key Free-Only Cleanup
+
+- **Removed all optional key-based providers**: the collector and sentiment stack now support only free/keyless sources — OANDA v20 practice (optional free credentials) -> Yahoo Finance -> synthetic offline fallback for candles, and public RSS feeds for news. Removed provider keys and config blocks were stripped from `config.json`, `.env.example`, `docker-compose.yml`, `ausight_ai/core/config.py`, `data_collector.py`, `sentiment_providers.py`, tests, and docs. Default `data_source_priority` is `["oanda", "yahoo"]`.
 
 ## Resolved in the 2026-12-23 Hardening Pass
 

@@ -29,9 +29,6 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-ausight}:${POSTGRES_PASSWORD:-ausight_dev_password}@timescaledb:5432/${POSTGRES_DB:-ausight}
       OANDA_API_KEY: ${OANDA_API_KEY:-}
       OANDA_ACCOUNT_ID: ${OANDA_ACCOUNT_ID:-}
-      TWELVEDATA_API_KEY: ${TWELVEDATA_API_KEY:-}
-      ALPHAVANTAGE_API_KEY: ${ALPHAVANTAGE_API_KEY:-}
-      NEWSAPI_KEY: ${NEWSAPI_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "5000:5000"

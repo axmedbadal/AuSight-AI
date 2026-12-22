@@ -3,7 +3,7 @@
 ## 1. End-to-End Pipeline
 
 ```
-OANDA v20 REST (practice) + Twelve Data + Yahoo Finance FX + Alpha Vantage
+OANDA v20 REST (practice, optional) + Yahoo Finance FX (free, keyless) + synthetic offline fallback
         |
         v
 data_collector.py  --->  feed_health.py (DEGRADED default, fail-safe)

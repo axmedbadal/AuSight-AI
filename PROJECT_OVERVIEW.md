@@ -10,7 +10,7 @@
 
 AuSight AI is modeled after a quantitative research desk. Instead of letting a single indicator or model trade directly, every signal travels through a staged pipeline where each stage can reject it, and every decision (accept or reject) is explained and persisted:
 
-1. **Market data** is pulled from read-only sources with failover (OANDA v20 practice API → Twelve Data → Yahoo Finance → Alpha Vantage), plus optional synthetic/offline data for research and tests.
+1. **Market data** is pulled from free/keyless read-only sources with failover (optional OANDA v20 practice API → free Yahoo Finance), plus deterministic synthetic/offline data for research and tests. No paid or key-based data providers are used.
 2. **Forex market structure** is applied: 24/5 sessions, London/NY overlap, Friday close blackout, Sunday open, pip definitions per instrument, and high-impact economic event blackouts (NFP, CPI, FOMC, ECB, BoE, BoJ).
 3. **Causal features** (70+ technical, microstructure, session, and macro indicators) are engineered from validated OHLCV bars.
 4. A **4-state Gaussian HMM** classifies the market regime (`TRENDING_UP`, `TRENDING_DOWN`, `SIDEWAYS`, `VOLATILE`, `UNKNOWN`).
@@ -52,7 +52,7 @@ AuSight AI is modeled after a quantitative research desk. Instead of letting a s
 ## 3. End-to-End Architecture
 
 ```
-OANDA v20 REST (practice) + Twelve Data + Yahoo Finance + Alpha Vantage
+OANDA v20 REST (practice, optional) + Yahoo Finance (free, keyless) + synthetic offline fallback
         |
         v
 data_collector.py  --->  feed_health.py  (fail-safe DEGRADED default)
@@ -236,7 +236,7 @@ cd AuSight-AI
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env               # add OANDA_API_KEY / OANDA_ACCOUNT_ID (practice)
+cp .env.example .env               # optional: add free OANDA practice credentials (works keyless)
 python main.py monitor
 
 # separate terminal for the local dashboard
@@ -244,7 +244,7 @@ python monitoring_system/monitoring_api.py
 # open http://localhost:5000/dashboard
 ```
 
-**Environment overrides:** `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, `TWELVEDATA_API_KEY`, `ALPHAVANTAGE_API_KEY`, `NEWSAPI_KEY`, `DATABASE_URL`, `DB_BACKEND`, `AUSIGHT_SECRET_KEY`, `LOG_LEVEL`. Runtime settings live in `config.json` (see `CONFIGURATION.md`).
+**Environment overrides:** `OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, `DATABASE_URL`, `DB_BACKEND`, `AUSIGHT_SECRET_KEY`, `LOG_LEVEL`. All other data/news sources are free and keyless. Runtime settings live in `config.json` (see `CONFIGURATION.md`).
 
 ---
 
@@ -348,7 +348,7 @@ See `REMAINING_ISSUES.md` for the full prioritized gap tracker.
 3. Validate out-of-sample edge of `DRLAgent` and `AdaptiveGAAgent` against baselines.
 4. Refresh static `fx_rates_usd_per_unit` automatically or document a manual update cadence.
 
-**Planned research:** expand calendar parsing with Trading Economics; add a CI browser-runner job for Playwright; optional live FX-rate refresh for non-USD accounts.
+**Planned research:** expand free calendar parsing coverage; add a CI browser-runner job for Playwright; optional live FX-rate refresh for non-USD accounts.
 
 ---
 

@@ -134,7 +134,7 @@ RSS_FEEDS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class NewsItem:
-    """Normalized news headline from RSS or NewsAPI."""
+    """Normalized news headline from a free RSS feed."""
 
     title: str
     summary: str
@@ -144,7 +144,7 @@ class NewsItem:
 
 
 class SentimentProviderManager:
-    """Fetches forex & gold headlines across RSS feeds and optional NewsAPI."""
+    """Fetches forex & gold headlines across free RSS feeds."""
 
     def __init__(
         self,
@@ -198,42 +198,6 @@ class SentimentProviderManager:
             logger.warning("RSS provider %s failed: %s", provider_name, exc)
             return []
 
-    def fetch_newsapi(self, query: str = "forex OR gold XAUUSD OR federal reserve", limit: int = 20) -> list[NewsItem]:
-        """Fetch headlines from NewsAPI.org when explicitly enabled with an API key."""
-        cfg = self.providers_cfg.get("newsapi", {})
-        api_key = str(cfg.get("api_key") or self.config.get("newsapi_key") or "")
-        if not cfg.get("enabled", False) or not api_key or api_key == "your_newsapi_key_here":
-            return []
-        timeout = float(cfg.get("timeout", 15))
-        try:
-            resp = self.session.get(
-                "https://newsapi.org/v2/everything",
-                params={"q": query, "language": "en", "sortBy": "publishedAt", "pageSize": limit, "apiKey": api_key},
-                timeout=timeout,
-            )
-            resp.raise_for_status()
-            articles = resp.json().get("articles", [])
-            items: list[NewsItem] = []
-            for art in articles:
-                pub_str = art.get("publishedAt", "")
-                try:
-                    ts = datetime.fromisoformat(pub_str.replace("Z", "+00:00"))
-                except ValueError:
-                    ts = datetime.now(timezone.utc)
-                items.append(
-                    NewsItem(
-                        title=str(art.get("title", "")).strip(),
-                        summary=str(art.get("description", "") or "").strip(),
-                        source="newsapi",
-                        published_utc=ts,
-                        url=str(art.get("url", "")),
-                    )
-                )
-            return [i for i in items if i.title]
-        except Exception as exc:
-            logger.warning("NewsAPI fetch failed: %s", exc)
-            return []
-
     def fetch_all(self, limit_per_provider: int = 15) -> list[NewsItem]:
         """Collect headlines from all enabled providers ordered by priority."""
         ordered = sorted(
@@ -243,5 +207,4 @@ class SentimentProviderManager:
         all_items: list[NewsItem] = []
         for provider in ordered:
             all_items.extend(self.fetch_rss(provider, limit=limit_per_provider))
-        all_items.extend(self.fetch_newsapi(limit=limit_per_provider))
         return all_items

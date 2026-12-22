@@ -19,7 +19,7 @@ This document maps every FinSight-AI module into AuSight AI, specifying which co
 | Module | Forex Adaptation |
 |---|---|
 | `config.json` & `ausight_ai/core/config.py` | Replaced crypto pairs with `fx_universe` (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`), added `pip_definitions`, `sessions`, `economic_events`, `pair_strategy_boosts`, `leverage_cap: 30`, plus `account_currency`/`fx_rates_usd_per_unit` multi-currency conversion and `streaming` settings |
-| `data_collector.py` | Replaced crypto exchanges with OANDA v20 REST (practice) -> Twelve Data -> Yahoo Finance FX -> Alpha Vantage FX failover |
+| `data_collector.py` | Replaced crypto exchanges with free/keyless OANDA v20 REST (practice, optional) -> Yahoo Finance FX failover, plus synthetic offline bars |
 | `sentiment_providers.py` & `news_analyzer.py` | Replaced crypto feeds with DailyFX, FXStreet, Investing.com RSS, Forex Factory calendar, and FX keyword lexicon |
 | `macro_sentiment.py` | Added DXY (`DX-Y.NYB`), US 10Y (`^TNX`), VIX (`^VIX`), S&P 500 (`^GSPC`), Gold-Silver ratio, Fed funds rate, and policy rate differentials |
 | `feature_engineer.py` & `ausight_ai/core/indicators.py` | Added session-scoped VWAP reset, pip spreads, session/NFP/FOMC timing, and macro features |
@@ -68,7 +68,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `conformal_prediction.py` | Mirrored | `conformal_prediction.py` |
 | `correlation_manager.py` | Adapted | `correlation_manager.py` (FX/Gold clusters) |
 | `council_v2.py` | Adapted | `council_v2.py` (15 agents, FX agents and pip-aware execution agents) |
-| `data_collector.py` | Adapted | `data_collector.py` (OANDA v20 practice, Twelve Data, Yahoo FX, Alpha Vantage FX) |
+| `data_collector.py` | Adapted | `data_collector.py` (OANDA v20 practice, Yahoo Finance FX, synthetic offline fallback) |
 | `db_layer.py` | Adapted | `db_layer.py` (SQLite WAL default + optional TimescaleDB) |
 | `dynamic_committee_weights.py` | Mirrored | `dynamic_committee_weights.py` |
 | `ensemble_diversity_tracker.py` | Mirrored | `ensemble_diversity_tracker.py` |
@@ -94,7 +94,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `regime_detector.py` | Mirrored | `regime_detector.py` (4-state Gaussian HMM) |
 | `report_writer.py` | Mirrored | `report_writer.py` |
 | `risk_manager.py` | Adapted | `risk_manager.py` (pip-aware stops, lots, 30:1 leverage cap, weekend VaR surcharge) |
-| `sentiment_providers.py` | Adapted | `sentiment_providers.py` (DailyFX, FXStreet, Investing.com, Forex Factory, optional NewsAPI) |
+| `sentiment_providers.py` | Adapted | `sentiment_providers.py` (free/keyless DailyFX, FXStreet, Investing.com, Forex Factory RSS) |
 | `shap_explainer.py` | Mirrored | `shap_explainer.py` |
 | `signal_generator.py` | Adapted | `signal_generator.py` (Regime -> Council -> Meta-Labeler -> Gate) |
 | `signal_integrity_gate.py` | Adapted | `signal_integrity_gate.py` (8 fail-closed checks + session/news/Friday-close rules) |

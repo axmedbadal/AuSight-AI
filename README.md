@@ -10,7 +10,7 @@
 
 AuSight AI is an open-source, paper-trading research platform for **Gold (`XAU_USD`)** and **major FX pairs (`EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`)**. Modeled after a quantitative research desk, it separates signal generation (15 specialized agents across 4 committees), strict fail-closed validation (`SignalIntegrityGate`), pip-aware risk sizing (`RiskManager`), simulated ECN execution (`PaperTradingEngine`), and auditable forensics (`db_layer.py` + local Flask/Socket.IO dashboard).
 
-> **No real-money execution path exists in this repository.** Market data is read-only from an OANDA v20 practice account (with Twelve Data, Yahoo Finance, and Alpha Vantage fallbacks), and all fills are simulated locally.
+> **No real-money execution path exists in this repository.** Market data is read-only from an OANDA v20 practice account (optional, free) with Yahoo Finance and synthetic offline fallbacks; no paid or key-based data providers are used. All fills are simulated locally.
 
 ---
 
@@ -22,7 +22,7 @@ cd AuSight-AI
 python -m venv .venv
 source .venv/bin/activate   # On Windows: .venv\Scripts\activate
 pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env        # Add OANDA_API_KEY and OANDA_ACCOUNT_ID (practice account)
+cp .env.example .env        # Optional: add free OANDA practice credentials (works with zero keys)
 python main.py monitor
 ```
 
@@ -38,7 +38,7 @@ python monitoring_system/monitoring_api.py
 
 ## How It Works
 
-1. **24/5 Market & Macro Collection (`data_collector.py`, `session_clock.py`, `economic_calendar.py`)**: Pulls OHLCV candles via OANDA -> Twelve Data -> Yahoo -> Alpha Vantage failover, monitors feed health (`DEGRADED` fail-safe default), tracks Asian/London/NY sessions, and enforces high-impact economic event blackouts (NFP, CPI, FOMC, ECB, BoE, BoJ).
+1. **24/5 Market & Macro Collection (`data_collector.py`, `session_clock.py`, `economic_calendar.py`)**: Pulls OHLCV candles via OANDA practice -> Yahoo Finance failover (synthetic offline bars when live feeds are unavailable), monitors feed health (`DEGRADED` fail-safe default), tracks Asian/London/NY sessions, and enforces high-impact economic event blackouts (NFP, CPI, FOMC, ECB, BoE, BoJ).
 2. **Feature Engineering & Regime Detection (`feature_engineer.py`, `regime_detector.py`)**: Validates OHLCV bars and computes 70+ causal technical, microstructure, session, and macro indicators (DXY, US 10Y, VIX, S&P 500, Gold-Silver ratio) plus a 4-state Gaussian HMM regime classifier.
 3. **15-Agent Council (`council_v2.py`)**: Technical (6), ML (4), Execution (4), and Sentiment (1) agents form independent `(direction, confidence)` opinions aggregated hierarchically by committee weights.
 4. **Fail-Closed Integrity Gate (`signal_integrity_gate.py`)**: Every signal must pass 8 mandatory checks (volume surge >= 2.0x, stop >= 0.5x ATR%, MTF alignment, regime & session permissions, freshness, regime-calibrated confidence, XGBoost meta-labeler >= 0.75, >= 2 independent sources) plus news and Friday-close blackouts.
@@ -61,6 +61,8 @@ python monitoring_system/monitoring_api.py
 ---
 
 ## Configuration
+
+AuSight AI is designed to run with **zero API keys** and no paid services. Out of the box it uses free Yahoo Finance market data, public RSS news feeds, a local SQLite database, local PyTorch/XGBoost/scikit-learn models, a local Flask/Socket.IO dashboard, and deterministic synthetic bars when live feeds are unreachable. Free OANDA practice credentials (`OANDA_API_KEY`, `OANDA_ACCOUNT_ID`) are optional and unlock the primary read-only practice candle feed and pricing stream.
 
 Runtime configuration lives in [config.json](config.json) and environment variable overrides in [.env.example](.env.example). Paper-account base currency is configurable via `account_currency` (default `USD`) with a static `fx_rates_usd_per_unit` conversion table, and the optional OANDA pricing stream is controlled by the `streaming` block (requires `OANDA_API_KEY` and `OANDA_ACCOUNT_ID`). See [CONFIGURATION.md](CONFIGURATION.md) for every field and override rule.
 

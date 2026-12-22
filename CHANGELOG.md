@@ -2,6 +2,13 @@
 
 All notable changes to AuSight AI are documented in this file.
 
+## [Unreleased] - 2026-12-23 (zero-key free-only cleanup)
+
+### Changed
+- Removed all optional key-based market-data and news providers; AuSight AI now runs strictly with free/keyless sources: optional OANDA v20 practice (free credentials) -> Yahoo Finance -> synthetic offline fallback for candles, and public RSS feeds for news.
+- `data_source_priority` now defaults to `["oanda", "yahoo"]`; provider keys/config blocks were removed from `config.json`, `.env.example`, `docker-compose.yml`, `ausight_ai/core/config.py`, `data_collector.py`, `sentiment_providers.py`, tests, and documentation.
+- Docs updated to present zero-key operation as the default path while keeping the README disclaimer unchanged.
+
 ## [Unreleased] - 2026-12-23 (remaining-items completion)
 
 ### Added
@@ -51,7 +58,7 @@ All notable changes to AuSight AI are documented in this file.
 ### Added
 - Complete 5-instrument FX & Gold universe (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`) with pip-aware accounting.
 - 24/5 `SessionClock` (Asian/London/NY/Overlap, Friday close, Sunday open) and `EconomicCalendar` (NFP/CPI/FOMC/ECB/BoE/BoJ + Forex Factory RSS).
-- Multi-source `DataCollector` failover (`oanda` -> `twelvedata` -> `yahoo` -> `alpha_vantage`) and `FeedHealthMonitor` (`DEGRADED` fail-safe default).
+- Free/keyless multi-source `DataCollector` failover (`oanda` practice -> `yahoo`, with synthetic offline fallback) and `FeedHealthMonitor` (`DEGRADED` fail-safe default).
 - `FeatureEngineer` (70+ causal indicators + macro features) and 4-state Gaussian HMM `RegimeDetector`.
 - 15-agent `CouncilOrchestrator` across 4 committees (`Technical`, `ML`, `Execution`, `Sentiment`), hierarchical consensus, diversity tracking, and auto-disable.
 - Fail-closed 8-check `SignalIntegrityGate`, 7-layer `CircuitBreakerManager`, and leverage-aware `RiskManager`.

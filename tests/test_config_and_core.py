@@ -59,9 +59,6 @@ def test_pip_definitions_and_conversions(symbol: str, pip_size: float, lot_size:
     [
         ("OANDA_API_KEY", "test-oanda-key", "oanda_api_key"),
         ("OANDA_ACCOUNT_ID", "001-001-999", "oanda_account_id"),
-        ("TWELVEDATA_API_KEY", "td-key", "twelvedata_api_key"),
-        ("ALPHAVANTAGE_API_KEY", "av-key", "alphavantage_api_key"),
-        ("NEWSAPI_KEY", "news-key", "newsapi_key"),
         ("LOG_LEVEL", "DEBUG", "log_level"),
     ],
 )
@@ -76,6 +73,18 @@ def test_db_backend_defaults_to_sqlite_when_no_url(monkeypatch: pytest.MonkeyPat
     monkeypatch.delenv("DB_BACKEND", raising=False)
     cfg = load_config("config.json")
     assert cfg["database"]["database_url"] == ""
+
+
+def test_config_is_free_only_without_paid_provider_keys() -> None:
+    cfg = load_config("config.json")
+    assert cfg["data_source_priority"] == ["oanda", "yahoo"]
+    assert {k for k in cfg if "api_key" in k} == {"oanda_api_key"}
+    assert set(cfg["sentiment_providers"]) <= {
+        "forex_factory_calendar",
+        "dailyfx_rss",
+        "fxstreet_rss",
+        "investing_rss",
+    }
 
 
 @pytest.mark.parametrize("period", [5, 10, 14, 20, 50])

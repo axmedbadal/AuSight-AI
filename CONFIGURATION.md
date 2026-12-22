@@ -10,13 +10,12 @@ AuSight AI reads [config.json](config.json) at startup and applies environment o
 |---|---|---|
 | `DATABASE_URL` | `database.database_url` | PostgreSQL / TimescaleDB connection string |
 | `DB_BACKEND` | `database.backend` | `sqlite` (default when `DATABASE_URL` empty) or `timescaledb` |
-| `OANDA_API_KEY` | `oanda_api_key` | Read-only OANDA v20 practice API bearer token |
-| `OANDA_ACCOUNT_ID` | `oanda_account_id` | OANDA practice account identifier |
-| `TWELVEDATA_API_KEY` | `twelvedata_api_key` | Twelve Data fallback API key |
-| `ALPHAVANTAGE_API_KEY` | `alphavantage_api_key` | Alpha Vantage FX fallback API key |
-| `NEWSAPI_KEY` | `newsapi_key` | NewsAPI key (when `sentiment_providers.newsapi.enabled=true`) |
+| `OANDA_API_KEY` | `oanda_api_key` | Optional free OANDA v20 practice API bearer token (read-only) |
+| `OANDA_ACCOUNT_ID` | `oanda_account_id` | Optional OANDA practice account identifier |
 | `AUSIGHT_SECRET_KEY` | Flask `SECRET_KEY` | Session signing key (random 32-byte hex if unset) |
 | `LOG_LEVEL` | `log_level` | Package logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+
+All other data sources are free and keyless: Yahoo Finance fallback candles, public RSS news feeds, and deterministic synthetic offline bars. No paid or key-based provider variables are supported.
 
 ---
 
@@ -27,7 +26,7 @@ AuSight AI reads [config.json](config.json) at startup and applies environment o
 - `timeframes`: `["5m", "15m", "1h", "4h", "1d"]`
 - `default_timeframe`: `"15m"`
 - `mtf_alignment_required`: `true`, `mtf_min_agreement`: `2`
-- `data_source_priority`: `["oanda", "twelvedata", "yahoo", "alpha_vantage"]`
+- `data_source_priority`: `["oanda", "yahoo"]` — OANDA practice candles first (when credentials are set), then free Yahoo Finance; callers may fall back to deterministic synthetic bars offline.
 
 ### `pip_definitions`
 Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pips` per instrument:
@@ -37,7 +36,7 @@ Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pip
 
 ### `min_confidence` & `news_sentiment_enabled`
 - `min_confidence` (default `0.5`): floor for the alpha-filter adjusted confidence; a gate-passing signal whose adjusted confidence drops below this value is rejected.
-- `news_sentiment_enabled` (default `false`): when `true`, `TradingOrchestrator` calls `NewsAnalyzer.analyze_symbol()` (RSS + optional NewsAPI, 15-minute cache) to populate `sentiment_score` for `SentimentAgent`.
+- `news_sentiment_enabled` (default `false`): when `true`, `TradingOrchestrator` calls `NewsAnalyzer.analyze_symbol()` (free RSS feeds, 15-minute cache) to populate `sentiment_score` for `SentimentAgent`.
 
 ### `account_currency`, `fx_rates_usd_per_unit` & `initial_capital`
 - `account_currency` (default `"USD"`): base currency for paper-account equity, commissions, margin, and PnL. Supported codes come from `fx_rates_usd_per_unit`; an unknown or malformed code falls back to `USD`.
@@ -63,6 +62,6 @@ Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pip
 - `ProbationManager` scales supporting agents to 0.5x position size after their first closed trade and graduates them after 20 closing trades at >= 50% win rate (visible in `/api/agents` and the dashboard Agents view).
 
 ### `sentiment_providers`, `macro_indicators`, `win_definition`, `meta_labeler`
-- RSS providers (`forex_factory_calendar`, `dailyfx_rss`, `fxstreet_rss`, `investing_rss`) and optional `newsapi`.
+- Free RSS providers (`forex_factory_calendar`, `dailyfx_rss`, `fxstreet_rss`, `investing_rss`); all are keyless.
 - Macro tickers: `DX-Y.NYB`, `^TNX`, `^VIX`, `^GSPC`.
 - `meta_labeler.walk_forward_rounds`: `30`. Train/save with `python main.py train --model-type meta`; the model is written to `<models_dir>/meta_labeler.json` and auto-loaded by `MetaLabeler` at startup.

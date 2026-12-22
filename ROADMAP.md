@@ -3,7 +3,7 @@
 ## Verified & Implemented (v1.0.0)
 
 - 5-instrument FX & Gold universe (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`) with pip-aware accounting.
-- Multi-source failover `DataCollector` (OANDA practice -> Twelve Data -> Yahoo Finance -> Alpha Vantage) + fail-safe `FeedHealthMonitor`.
+- Free/keyless multi-source failover `DataCollector` (optional OANDA practice -> Yahoo Finance, with synthetic offline fallback) + fail-safe `FeedHealthMonitor`.
 - 24/5 `SessionClock` (Asian/London/NY/Overlap, Friday close, Sunday open) and `EconomicCalendar` (NFP/CPI/FOMC/ECB/BoE/BoJ + Forex Factory RSS).
 - 70+ causal indicators (`FeatureEngineer`) + 4-state Gaussian HMM (`RegimeDetector`).
 - 15-agent `CouncilOrchestrator` across 4 committees with hierarchical consensus, diversity tracking, and auto-disable.
@@ -30,6 +30,6 @@ _Note: the 2026-12-20 audit fixes and the 2026-12-23 remaining-items completion 
 
 ## Planned Research Work
 
-- Expand `EconomicCalendar` with live Trading Economics structured event calendar parsing.
+- Expand `EconomicCalendar` with additional free/keyless structured event calendar parsing.
 - Automated FX-rate refresh for multi-currency accounts.
 - CI browser-runner job so `tests/test_browser_e2e.py` runs on every push instead of skipping without Chromium.

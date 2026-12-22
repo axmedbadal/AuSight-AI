@@ -28,7 +28,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 
 ## 3. OANDA Practice Account Setup (Read-Only Market Data)
 
-AuSight AI never places broker orders; OANDA credentials are used strictly to read practice candles and bid/ask spreads.
+This step is optional — AuSight AI works with zero API keys (Yahoo Finance, public RSS, synthetic offline fallback). AuSight AI never places broker orders; OANDA credentials, when supplied, are used strictly to read practice candles and bid/ask spreads.
 
 1. Register a free OANDA v20 practice account at oanda.com.
 2. Generate a Personal Access Token from the OANDA Developer Portal and note your Practice Account ID (`001-001-...`).
@@ -43,7 +43,7 @@ AuSight AI never places broker orders; OANDA credentials are used strictly to re
    DB_BACKEND=sqlite
    ```
 
-If OANDA credentials are omitted, `DataCollector` automatically fails over to Yahoo Finance (`XAUUSD=X`, `EURUSD=X`, `GBPUSD=X`, `JPY=X`, `AUDUSD=X`), Twelve Data, or Alpha Vantage.
+OANDA practice credentials are optional. AuSight AI runs with zero API keys: when credentials are omitted, `DataCollector` automatically fails over to free Yahoo Finance (`XAUUSD=X`, `EURUSD=X`, `GBPUSD=X`, `JPY=X`, `AUDUSD=X`), and offline callers fall back to deterministic synthetic bars when live feeds are unreachable. News uses public RSS feeds and requires no key.
 
 ---
 

@@ -8,6 +8,7 @@
 - **Forex & Gold Native Microstructure:** Built specifically for 24/5 FX sessions, pip-value stops/PnL, London/NY overlap liquidity windows, Friday weekend-gap risk, and macro event blackouts.
 - **15-Agent Council + Fail-Closed Integrity Gate:** Separates specialized opinion generation from strict 8-check validation and auditable rejection forensics.
 - **Full ML & Uncertainty Pipeline:** Includes leakage-free chronological training for LSTM/GRU/BiLSTM/Attention, stacked LSTM+XGBoost+TabNet ensemble, XGBoost meta-labeling, 95% split conformal intervals, and SHAP attributions.
+- **Zero-Key, Free-Only Data Stack:** Runs out of the box with no paid APIs or key-based data providers — free Yahoo Finance candles, public RSS news, local models, local SQLite, and a local zero-CDN dashboard, with optional free OANDA practice credentials and synthetic offline fallback.
 - **Local Zero-CDN Dashboard:** 9 interactive views served locally via Flask + Socket.IO backed by SQLite WAL or TimescaleDB.
 
 ## Known Limitations

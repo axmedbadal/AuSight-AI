@@ -59,7 +59,7 @@ Most forex trading bots are a single indicator and a hard-coded risk rule. AuSig
 ## 3. End-to-End Pipeline (Mandatory Architecture)
 
 ```
-OANDA v20 REST + Twelve Data + Yahoo Finance FX fallback + Forex news & sentiment
+OANDA v20 REST (practice, optional) + Yahoo Finance FX fallback (free, keyless) + Forex news & sentiment (free RSS)
         |
         v
 data_collector.py --> news_analyzer.py / sentiment_providers.py
@@ -134,7 +134,7 @@ Forex is **24/5**, not 24/7 like crypto. This is a first-class architectural con
 
 ### Economic event awareness
 
-Maintain an in-memory economic calendar with these high-impact events (fetch from Forex Factory RSS or Trading Economics API if available; otherwise hard-code a monthly NFP/FOMC schedule):
+Maintain an in-memory economic calendar with these high-impact events (fetch from free Forex Factory RSS if available; otherwise hard-code a monthly NFP/FOMC schedule):
 
 - **NFP** (Non-Farm Payrolls) — first Friday of each month, 13:30 UTC
 - **CPI** (US Consumer Price Index) — monthly, mid-month, 13:30 UTC
@@ -151,23 +151,22 @@ For 30 minutes before and 30 minutes after each high-impact event, the **circuit
 
 Strictly no crypto exchanges. Priority order:
 
-1. **OANDA v20 REST API** (primary) — covers all 5 instruments, real-time, free with a practice account. Use the `instruments/{instrument}/candles` endpoint.
-2. **Twelve Data** (fallback) — solid forex + XAU/USD coverage, free tier 800 requests/day.
-3. **Yahoo Finance** (delayed fallback) — tickers: `XAUUSD=X, EURUSD=X, GBPUSD=X, JPY=X, AUDUSD=X`. Delayed up to 15 min, but always available.
-4. **Alpha Vantage FX endpoint** (last resort) — `CURRENCY_EXCHANGE_RATE` and `FX_INTRADAY`.
+1. **OANDA v20 REST API** (primary, optional free practice account) — covers all 5 instruments, real-time, free with a practice account. Use the `instruments/{instrument}/candles` endpoint.
+2. **Yahoo Finance** (free, keyless fallback) — tickers: `XAUUSD=X, EURUSD=X, GBPUSD=X, JPY=X, AUDUSD=X`. Delayed up to 15 min, but always available.
+3. **Synthetic offline fallback** — deterministic synthetic OHLCV bars for tests and offline runs when live feeds are unreachable.
+
+Strictly free/keyless data sources only; no paid or key-based data providers.
 
 **Required:**
-- A `data_source_priority` list in `config.json` (same pattern as FinSight).
-- Graceful failover: if OANDA 429s or times out, fall to Twelve Data, then Yahoo.
+- A `data_source_priority` list in `config.json` (same pattern as FinSight), defaulting to `["oanda", "yahoo"]`.
+- Graceful failover: if OANDA credentials are missing or OANDA 429s/times out, fall to Yahoo Finance; offline callers may fall back to synthetic bars.
 - `feed_health.py` — feed health monitor that defaults to `DEGRADED` until fresh data arrives (fail-safe).
 
-**Sentiment & news providers** (multi-provider with failover, same pattern as FinSight):
+**Sentiment & news providers** (free/keyless RSS feeds, multi-provider with failover, same pattern as FinSight):
 - Forex Factory economic calendar RSS (high-impact events)
 - DailyFX news RSS
 - FXStreet news RSS
 - Investing.com news RSS
-- NewsAPI (general finance news; disabled by default, needs key)
-- Trading Economics API (macro indicators; disabled by default, needs key)
 
 **Macro indicators** (fetch daily, cache in DB):
 - **DXY** (US Dollar Index) — Yahoo: `DX-Y.NYB`
@@ -208,7 +207,7 @@ Same structure as FinSight-AI. Each agent returns `(direction, confidence)` wher
 | VWAPAgent | Deviation from session VWAP — **must reset VWAP at session open** (forex VWAP is session-scoped, not cumulative like crypto) |
 | PairsTradingAgent | Cointegration signals on the pair-map below (forex has rich pairs structure) |
 | DLAnalysisAgent | RSI + MACD agreement boost (unchanged) |
-| SentimentAgent | Forex news sentiment: DailyFX/FXStreet RSS + NewsAPI; threshold +/-0.3 |
+| SentimentAgent | Forex news sentiment: free DailyFX/FXStreet RSS feeds; threshold +/-0.3 |
 | DRLAgent | Implemented deterministic tabular Q-learning policy over causal price/return states (not a deep neural network); emits directional edge with confidence. Disclose limitations in README / REMAINING_ISSUES. |
 | AdaptiveGAAgent | Implemented deterministic genetic-algorithm optimizer over indicator-signal weights with tournament selection, crossover, and mutation; emits the fittest genome's signal. Disclose limitations in README / REMAINING_ISSUES. |
 
@@ -516,7 +515,7 @@ AuSight-AI/
 +- backtester.py                 # strategy backtests
 +- adaptive_retraining.py        # performance-decay monitoring and retraining
 +- db_layer.py                   # TimescaleDB with SQLite fallback
-+- data_collector.py             # OANDA + Twelve Data + Yahoo FX
++- data_collector.py             # OANDA practice + Yahoo FX (free/keyless)
 +- feature_engineer.py           # 70+ indicators + macro features
 +- regime_detector.py            # HMM-based market regime detection
 +- conformal_prediction.py       # distribution-free confidence intervals
@@ -579,11 +578,8 @@ Mirror FinSight's structure exactly, with these changes:
 
 ```json
 {
-  "newsapi_key": "your_newsapi_key_here",
   "oanda_api_key": "",
   "oanda_account_id": "",
-  "twelvedata_api_key": "",
-  "alphavantage_api_key": "",
   "data_dir": "data",
   "logs_dir": "logs",
   "models_dir": "models",
@@ -605,7 +601,7 @@ Mirror FinSight's structure exactly, with these changes:
   "mtf_min_agreement": 2,
   "signal_timeframe": "5m",
   "min_confidence": 0.5,
-  "data_source_priority": ["oanda", "twelvedata", "yahoo", "alpha_vantage"],
+  "data_source_priority": ["oanda", "yahoo"],
   "pip_definitions": {
     "XAU_USD": { "pip_size": 0.1,   "pip_value_usd_per_lot": 10.0,  "lot_size": 100 },
     "EUR_USD": { "pip_size": 0.0001,"pip_value_usd_per_lot": 10.0,  "lot_size": 100000 },
@@ -624,7 +620,7 @@ Mirror FinSight's structure exactly, with these changes:
   "economic_events": {
     "blackout_minutes_before": 30,
     "blackout_minutes_after": 30,
-    "high_impact_sources": ["forex_factory", "trading_economics"]
+    "high_impact_sources": ["forex_factory"]
   },
   "risk_management": {
     "kelly_fraction": 0.5,
@@ -651,8 +647,7 @@ Mirror FinSight's structure exactly, with these changes:
     "forex_factory_calendar": { "enabled": true, "priority": 1, "timeout": 15 },
     "dailyfx_rss":            { "enabled": true, "priority": 1, "timeout": 15 },
     "fxstreet_rss":           { "enabled": true, "priority": 2, "timeout": 15 },
-    "investing_rss":          { "enabled": true, "priority": 2, "timeout": 15 },
-    "newsapi":                { "enabled": false, "api_key": "", "priority": 3, "timeout": 15 }
+    "investing_rss":          { "enabled": true, "priority": 2, "timeout": 15 }
   },
   "macro_indicators": {
     "dxy_ticker": "DX-Y.NYB",
@@ -692,11 +687,11 @@ Mirror FinSight's structure exactly, with these changes:
 Environment variables that override config:
 - `DATABASE_URL` — PostgreSQL/TimescaleDB connection string
 - `DB_BACKEND` — `sqlite` or `timescaledb`
-- `OANDA_API_KEY`, `OANDA_ACCOUNT_ID` — required for primary data feed
-- `TWELVEDATA_API_KEY`, `ALPHAVANTAGE_API_KEY` — fallback feeds
+- `OANDA_API_KEY`, `OANDA_ACCOUNT_ID` — optional free practice credentials for the primary data feed
 - `AUSIGHT_SECRET_KEY` — Flask session signing key (random per process if unset)
-- `NEWSAPI_KEY` — NewsAPI.org key
 - `LOG_LEVEL` — logging verbosity of the `ausight_ai` package
+
+No other API keys are used; fallback market data (Yahoo Finance), news (public RSS), and offline synthetic bars are free and keyless.
 
 `.env` is git-ignored and never tracked. `.env.example` documents every variable.
 

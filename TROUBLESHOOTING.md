@@ -3,7 +3,7 @@
 ## 1. OANDA Feed Fails or Returns 401 / 429
 
 - **Cause:** Missing/expired practice token, wrong account ID, or rate limit.
-- **Fix:** Verify `OANDA_API_KEY` and `OANDA_ACCOUNT_ID` in `.env`. Confirm `data_source_priority` in `config.json` has fallback sources (`twelvedata`, `yahoo`, `alpha_vantage`). Check `GET /api/health` to inspect `FeedHealthMonitor` state (`DEGRADED` / `DOWN`).
+- **Fix:** Verify `OANDA_API_KEY` and `OANDA_ACCOUNT_ID` in `.env` (optional — omit them to use free Yahoo Finance directly). Confirm `data_source_priority` in `config.json` includes `yahoo`. Check `GET /api/health` to inspect `FeedHealthMonitor` state (`DEGRADED` / `DOWN`).
 
 ## 2. All Signals Rejected by `SignalIntegrityGate`
 

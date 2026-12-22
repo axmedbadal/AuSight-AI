@@ -236,7 +236,7 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]
             "fx_universe": list(DEFAULT_PIP_DEFINITIONS.keys()),
             "timeframes": ["5m", "15m", "1h", "4h", "1d"],
             "default_timeframe": "15m",
-            "data_source_priority": ["oanda", "twelvedata", "yahoo", "alpha_vantage"],
+            "data_source_priority": ["oanda", "yahoo"],
             "pip_definitions": DEFAULT_PIP_DEFINITIONS,
             "database": {"backend": "sqlite", "database_url": "", "db_path": "data/monitoring.db"},
             "initial_capital": 100000.0,
@@ -248,9 +248,6 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]
     env_map = {
         "OANDA_API_KEY": "oanda_api_key",
         "OANDA_ACCOUNT_ID": "oanda_account_id",
-        "TWELVEDATA_API_KEY": "twelvedata_api_key",
-        "ALPHAVANTAGE_API_KEY": "alphavantage_api_key",
-        "NEWSAPI_KEY": "newsapi_key",
         "LOG_LEVEL": "log_level",
     }
     for env_key, cfg_key in env_map.items():

@@ -1,9 +1,6 @@
 {
-  "newsapi_key": "your_newsapi_key_here",
   "oanda_api_key": "",
   "oanda_account_id": "",
-  "twelvedata_api_key": "",
-  "alphavantage_api_key": "",
   "data_dir": "data",
   "logs_dir": "logs",
   "models_dir": "models",
@@ -25,7 +22,7 @@
   "mtf_min_agreement": 2,
   "signal_timeframe": "5m",
   "min_confidence": 0.5,
-  "data_source_priority": ["oanda", "twelvedata", "yahoo", "alpha_vantage"],
+  "data_source_priority": ["oanda", "yahoo"],
   "pip_definitions": {
     "XAU_USD": { "pip_size": 0.1,    "pip_value_usd_per_lot": 10.0, "lot_size": 100,    "default_spread_pips": 2.0 },
     "EUR_USD": { "pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000, "default_spread_pips": 0.8 },
@@ -48,7 +45,7 @@
   "economic_events": {
     "blackout_minutes_before": 30,
     "blackout_minutes_after": 30,
-    "high_impact_sources": ["forex_factory", "trading_economics"]
+    "high_impact_sources": ["forex_factory"]
   },
   "risk_management": {
     "kelly_fraction": 0.5,
@@ -79,8 +76,7 @@
     "forex_factory_calendar": { "enabled": true, "priority": 1, "timeout": 15 },
     "dailyfx_rss": { "enabled": true, "priority": 1, "timeout": 15 },
     "fxstreet_rss": { "enabled": true, "priority": 2, "timeout": 15 },
-    "investing_rss": { "enabled": true, "priority": 2, "timeout": 15 },
-    "newsapi": { "enabled": false, "api_key": "", "priority": 3, "timeout": 15 }
+    "investing_rss": { "enabled": true, "priority": 2, "timeout": 15 }
   },
   "news_sentiment_enabled": false,
   "streaming": {

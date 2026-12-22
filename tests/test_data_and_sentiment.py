@@ -36,28 +36,26 @@ def test_feed_health_transitions_healthy_stale_down() -> None:
     assert fh.get_state("oanda", now_utc=t0) == FeedState.DOWN
 
 
-def test_data_collector_oanda_429_fails_over_to_twelvedata(app_config: dict) -> None:
+def test_data_collector_oanda_429_fails_over_to_yahoo(app_config: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     app_config["oanda_api_key"] = "key1"
-    app_config["twelvedata_api_key"] = "key2"
     session = MagicMock()
-
-    oanda_resp = MagicMock(status_code=429)
-    td_resp = MagicMock(status_code=200)
-    td_resp.raise_for_status = MagicMock()
-    td_resp.json.return_value = {
-        "values": [
-            {"datetime": "2026-06-10 14:00:00", "open": "1.08", "high": "1.082", "low": "1.079", "close": "1.081", "volume": "200"},
-            {"datetime": "2026-06-10 14:15:00", "open": "1.081", "high": "1.083", "low": "1.080", "close": "1.082", "volume": "250"},
-        ]
-    }
-    session.get.side_effect = [oanda_resp, td_resp]
+    session.get.return_value = MagicMock(status_code=429)
 
     collector = DataCollector(app_config, session=session)
+    yahoo_df = DataCollector.generate_synthetic_ohlcv("EUR_USD", timeframe="15m", bars=2)
+    monkeypatch.setattr(collector, "_fetch_yahoo", lambda *_a: (yahoo_df, 2.0))  # type: ignore[method-assign]
+
     res = collector.collect_ohlcv("EUR_USD", timeframe="15m", count=2)
-    assert res.source == "twelvedata"
+    assert res.source == "yahoo"
     assert len(res.data) == 2
     assert collector.health.get_state("oanda") == FeedState.DEGRADED
-    assert collector.health.is_healthy("twelvedata")
+    assert collector.health.is_healthy("yahoo")
+
+
+def test_data_collector_defaults_to_free_providers_only(app_config: dict) -> None:
+    collector = DataCollector(app_config)
+    assert collector.priority == ["oanda", "yahoo"]
+    assert set(collector.priority) <= {"oanda", "yahoo"}
 
 
 def test_data_collector_oanda_success_parses_bid_ask_spread(app_config: dict) -> None:
