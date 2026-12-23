@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import requests
+
 from ausight_ai.core.config import normalize_symbol
 
 logger = logging.getLogger(__name__)
@@ -82,16 +84,26 @@ class MacroSentimentCollector:
         )
 
     def _fetch_ticker_changes(self, ticker_symbol: str) -> tuple[float, float, float]:
-        """Return (last_close, pct_change_1d, pct_change_5d) via yfinance."""
-        import yfinance as yf
-
-        hist = yf.Ticker(ticker_symbol).history(period="15d", interval="1d", auto_adjust=False)
-        if hist is None or hist.empty or len(hist) < 2:
+        """Return (last_close, pct_change_1d, pct_change_5d) from Yahoo's free chart endpoint."""
+        resp = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker_symbol}",
+            params={"range": "15d", "interval": "1d"},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        chart = (resp.json().get("chart") or {})
+        results = chart.get("result") or []
+        if not results:
+            err = chart.get("error") or {}
+            raise RuntimeError(f"Yahoo Finance error for {ticker_symbol}: {err.get('description', 'no result')}")
+        quote = ((results[0].get("indicators") or {}).get("quote") or [{}])[0]
+        closes = [float(c) for c in (quote.get("close") or []) if c is not None]
+        if len(closes) < 2:
             raise RuntimeError(f"Insufficient daily data for {ticker_symbol}")
-        closes = hist["Close"].dropna()
-        last = float(closes.iloc[-1])
-        prev_1 = float(closes.iloc[-2]) if len(closes) >= 2 else last
-        prev_5 = float(closes.iloc[-6]) if len(closes) >= 6 else float(closes.iloc[0])
+        last = closes[-1]
+        prev_1 = closes[-2] if len(closes) >= 2 else last
+        prev_5 = closes[-6] if len(closes) >= 6 else closes[0]
         chg_1d = (last - prev_1) / prev_1 if prev_1 else 0.0
         chg_5d = (last - prev_5) / prev_5 if prev_5 else 0.0
         return last, chg_1d, chg_5d

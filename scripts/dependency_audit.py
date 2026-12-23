@@ -12,7 +12,6 @@ REQUIRED_PACKAGES = [
     "scipy",
     "statsmodels",
     "requests",
-    "yfinance",
     "feedparser",
     "vaderSentiment",
     "sklearn",

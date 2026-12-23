@@ -20,7 +20,7 @@ from monitoring_system.monitoring_api import create_app
 @pytest.fixture
 def live_dashboard(app_config: dict[str, Any]) -> Iterator[str]:
     app, _ = create_app(app_config)
-    # Seed macro caches so browser flows never block on yfinance network calls.
+    # Seed macro caches so browser flows never block on Yahoo Finance network calls.
     exts = app.extensions["ausight"]
     exts["macro"]._cache = MacroSentimentCollector.default_snapshot()
     exts["orchestrator"].features.macro._cache = MacroSentimentCollector.default_snapshot()

@@ -58,6 +58,42 @@ def test_data_collector_defaults_to_free_providers_only(app_config: dict) -> Non
     assert set(collector.priority) <= {"oanda", "yahoo"}
 
 
+def test_data_collector_yahoo_chart_endpoint_parses_without_key(app_config: dict) -> None:
+    app_config["oanda_api_key"] = ""
+    session = MagicMock()
+    resp = MagicMock(status_code=200)
+    resp.raise_for_status = MagicMock()
+    resp.json.return_value = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": [1781100000, 1781100900],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [2650.0, 2651.0],
+                                "high": [2655.0, 2656.0],
+                                "low": [2649.0, 2650.0],
+                                "close": [2654.0, 2655.0],
+                                "volume": [0, 150],
+                            }
+                        ]
+                    },
+                }
+            ],
+            "error": None,
+        }
+    }
+    session.get.return_value = resp
+    collector = DataCollector(app_config, session=session)
+    res = collector.collect_ohlcv("XAU_USD", timeframe="15m", count=2)
+    assert res.source == "yahoo"
+    assert len(res.data) == 2
+    assert float(res.data["close"].iloc[-1]) == pytest.approx(2655.0)
+    assert collector.health.is_healthy("yahoo")
+    assert "GC=F" in session.get.call_args.args[0]
+
+
 def test_data_collector_oanda_success_parses_bid_ask_spread(app_config: dict) -> None:
     app_config["oanda_api_key"] = "valid-key"
     session = MagicMock()

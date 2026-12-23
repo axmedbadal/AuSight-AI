@@ -35,8 +35,11 @@ OANDA_GRANULARITY_MAP: dict[str, str] = {
     "1d": "D",
 }
 
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
+
 YAHOO_SYMBOL_MAP: dict[str, str] = {
-    "XAU_USD": "XAUUSD=X",
+    # Yahoo delisted the spot XAUUSD=X series; gold futures (GC=F) is the free liquid proxy.
+    "XAU_USD": "GC=F",
     "EUR_USD": "EURUSD=X",
     "GBP_USD": "GBPUSD=X",
     "USD_JPY": "JPY=X",
@@ -165,25 +168,49 @@ class DataCollector:
         return standardize_ohlcv(pd.DataFrame(rows)), avg_spread_bps
 
     def _fetch_yahoo(self, symbol: str, timeframe: str, count: int) -> tuple[pd.DataFrame, float]:
-        import yfinance as yf
-
         yf_symbol = YAHOO_SYMBOL_MAP.get(symbol, f"{symbol.replace('_', '')}=X")
         interval = YAHOO_INTERVAL_MAP.get(timeframe, "15m")
         period = "60d" if interval in {"5m", "15m"} else ("730d" if interval == "1h" else "5y")
-        ticker = yf.Ticker(yf_symbol)
-        hist = ticker.history(period=period, interval=interval, auto_adjust=False)
-        if hist is None or hist.empty:
+        # Use Yahoo's public chart endpoint directly (no crumb/cookie handshake, no extra dependency).
+        resp = self.session.get(
+            f"{YAHOO_CHART_URL}/{yf_symbol}",
+            params={"range": period, "interval": interval, "includePrePost": "false", "events": "div,splits"},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=self.timeout_seconds,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        chart = payload.get("chart") or {}
+        results = chart.get("result") or []
+        if not results:
+            err = chart.get("error") or {}
+            raise RuntimeError(f"Yahoo Finance error for {yf_symbol}: {err.get('description', 'no result')}")
+        result = results[0]
+        timestamps = result.get("timestamp") or []
+        quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+        if not timestamps or not quote.get("close"):
             raise RuntimeError(f"Yahoo Finance returned empty data for {yf_symbol}")
-        hist = hist.reset_index()
-        ts_col = "Datetime" if "Datetime" in hist.columns else ("Date" if "Date" in hist.columns else hist.columns[0])
+
+        n = len(timestamps)
+
+        def _col(name: str, default: float | None = None) -> list[Any]:
+            values = quote.get(name)
+            if not isinstance(values, list):
+                return [default] * n
+            if len(values) < n:
+                values = list(values) + [default] * (n - len(values))
+            return list(values[:n])
+
+        raw_volume = _col("volume", 100.0)
+        volume = [100.0 if v in (None, 0, 0.0) else float(v) for v in raw_volume]
         df = pd.DataFrame(
             {
-                "timestamp": hist[ts_col],
-                "open": hist["Open"],
-                "high": hist["High"],
-                "low": hist["Low"],
-                "close": hist["Close"],
-                "volume": hist["Volume"].replace(0, 100.0) if "Volume" in hist.columns else 100.0,
+                "timestamp": pd.to_datetime(timestamps, unit="s", utc=True),
+                "open": _col("open"),
+                "high": _col("high"),
+                "low": _col("low"),
+                "close": _col("close"),
+                "volume": volume,
             }
         )
         df = standardize_ohlcv(df)
@@ -195,6 +222,8 @@ class DataCollector:
                 .dropna()
                 .reset_index()
             )
+        if df.empty:
+            raise RuntimeError(f"Yahoo Finance returned empty data for {yf_symbol}")
         return df.tail(count).reset_index(drop=True), 2.0
 
     def collect_ohlcv(

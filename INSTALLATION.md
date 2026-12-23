@@ -43,7 +43,7 @@ This step is optional — AuSight AI works with zero API keys (Yahoo Finance, pu
    DB_BACKEND=sqlite
    ```
 
-OANDA practice credentials are optional. AuSight AI runs with zero API keys: when credentials are omitted, `DataCollector` automatically fails over to free Yahoo Finance (`XAUUSD=X`, `EURUSD=X`, `GBPUSD=X`, `JPY=X`, `AUDUSD=X`), and offline callers fall back to deterministic synthetic bars when live feeds are unreachable. News uses public RSS feeds and requires no key.
+OANDA practice credentials are optional. AuSight AI runs with zero API keys: when credentials are omitted, `DataCollector` automatically fails over to free Yahoo Finance (`GC=F` gold futures proxy for `XAU_USD`, `EURUSD=X`, `GBPUSD=X`, `JPY=X`, `AUDUSD=X`), and offline callers fall back to deterministic synthetic bars when live feeds are unreachable. News uses public RSS feeds and requires no key.
 
 ---
 

@@ -26,6 +26,7 @@ In accordance with AuSight AI's transparency policy, known gaps and stubs are tr
 ## Resolved in the 2026-12-23 Zero-Key Free-Only Cleanup
 
 - **Removed all optional key-based providers**: the collector and sentiment stack now support only free/keyless sources — OANDA v20 practice (optional free credentials) -> Yahoo Finance -> synthetic offline fallback for candles, and public RSS feeds for news. Removed provider keys and config blocks were stripped from `config.json`, `.env.example`, `docker-compose.yml`, `ausight_ai/core/config.py`, `data_collector.py`, `sentiment_providers.py`, tests, and docs. Default `data_source_priority` is `["oanda", "yahoo"]`.
+- **Zero-key live Yahoo Finance path verified**: `DataCollector` and `MacroSentimentCollector` now call Yahoo's public chart endpoint directly via `requests` (no `yfinance` cookie/crumb dependency). Verified live in this environment for all 5 instruments across `5m/15m/1h/4h/1d` plus macro tickers; `XAU_USD` uses Yahoo's `GC=F` gold-futures proxy because spot `XAUUSD=X` returns 404.
 
 ## Resolved in the 2026-12-23 Hardening Pass
 

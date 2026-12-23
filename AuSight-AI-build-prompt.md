@@ -94,7 +94,7 @@ Five instruments — gold spot plus four major forex pairs chosen for rich cross
 
 | Instrument | OANDA symbol | Yahoo ticker | Why included |
 |---|---|---|---|
-| **XAUUSD** (Gold spot) | `XAU_USD` | `XAUUSD=X` | Headline instrument; safe haven, USD-inverse, commodity |
+| **XAUUSD** (Gold spot) | `XAU_USD` | `GC=F` (gold futures proxy) | Headline instrument; safe haven, USD-inverse, commodity |
 | **EUR/USD** | `EUR_USD` | `EURUSD=X` | Most liquid pair (~28% of FX volume); USD-inverse like gold |
 | **GBP/USD** (Cable) | `GBP_USD` | `GBPUSD=X` | ~9% of volume; risk-on; high beta to USD sentiment |
 | **USD/JPY** | `USD_JPY` | `JPY=X` | ~13% of volume; safe haven (risk-off flows JPY bid, like gold) |
@@ -152,7 +152,7 @@ For 30 minutes before and 30 minutes after each high-impact event, the **circuit
 Strictly no crypto exchanges. Priority order:
 
 1. **OANDA v20 REST API** (primary, optional free practice account) — covers all 5 instruments, real-time, free with a practice account. Use the `instruments/{instrument}/candles` endpoint.
-2. **Yahoo Finance** (free, keyless fallback) — tickers: `XAUUSD=X, EURUSD=X, GBPUSD=X, JPY=X, AUDUSD=X`. Delayed up to 15 min, but always available.
+2. **Yahoo Finance** (free, keyless fallback) — public chart endpoint tickers: `GC=F` (gold futures proxy for XAU_USD), `EURUSD=X, GBPUSD=X, JPY=X, AUDUSD=X`. Delayed up to 15 min, but always available.
 3. **Synthetic offline fallback** — deterministic synthetic OHLCV bars for tests and offline runs when live feeds are unreachable.
 
 Strictly free/keyless data sources only; no paid or key-based data providers.

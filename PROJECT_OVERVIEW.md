@@ -379,7 +379,7 @@ See `REMAINING_ISSUES.md` for the full prioritized gap tracker.
 ## 16. Tech Stack & License
 
 - **Language:** Python 3.10+ (`from __future__ import annotations`, typed dataclasses)
-- **Data:** NumPy, pandas, SciPy, statsmodels, requests, aiohttp, yfinance, feedparser, VADER
+- **Data:** NumPy, pandas, SciPy, statsmodels, requests, aiohttp, feedparser, VADER (Yahoo Finance via its public chart endpoint)
 - **ML:** scikit-learn, XGBoost, PyTorch, hmmlearn, pytorch-tabnet, SHAP
 - **Web:** Flask, Flask-SocketIO, flask-cors, simple-websocket (local assets only)
 - **Persistence:** sqlite3 (WAL) + asyncpg for optional TimescaleDB/PostgreSQL
