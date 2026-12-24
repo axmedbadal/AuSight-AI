@@ -118,6 +118,26 @@ class DatabaseManager:
         # outage fallback when TimescaleDB is configured.
         self._init_sqlite()
 
+    def fallback_to_sqlite(self, reason: str) -> None:
+        """Permanently demote this manager to local SQLite after a TimescaleDB failure.
+
+        This avoids repeatedly retrying an unreachable/misconfigured PostgreSQL server
+        on every synchronous read/write call.
+        """
+        if self.backend != "sqlite":
+            logger.warning("TimescaleDB unavailable (%s); using local SQLite", reason)
+            self.backend = "sqlite"
+
+    def _demote_from_timescale(self, operation: str, exc: Exception) -> None:
+        """Log one fallback warning and stop routing subsequent sync calls to TimescaleDB."""
+        if self.backend != "sqlite":
+            logger.warning(
+                "TimescaleDB %s failed (%s); falling back to SQLite for subsequent operations",
+                operation,
+                exc,
+            )
+            self.backend = "sqlite"
+
     def _connect_sqlite(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
@@ -532,7 +552,7 @@ class DatabaseManager:
             try:
                 return self._run_coro_sync(self.async_save_signal(record))
             except Exception as exc:
-                logger.warning("TimescaleDB save_signal failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("save_signal", exc)
         return self._sqlite_save_signal(record)
 
     def _sqlite_save_signal(self, record: dict[str, Any]) -> int:
@@ -582,7 +602,7 @@ class DatabaseManager:
                 )
                 return
             except Exception as exc:
-                logger.warning("TimescaleDB log_forensics failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("log_forensics", exc)
         self._sqlite_log_forensics(symbol, stage, decision, reasons, details, timestamp)
 
     def _sqlite_log_forensics(
@@ -611,7 +631,7 @@ class DatabaseManager:
                 self._run_coro_sync(self.async_save_paper_trade(trade))
                 return
             except Exception as exc:
-                logger.warning("TimescaleDB save_paper_trade failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("save_paper_trade", exc)
         self._sqlite_save_paper_trade(trade)
 
     def _sqlite_save_paper_trade(self, trade: dict[str, Any]) -> None:
@@ -650,7 +670,7 @@ class DatabaseManager:
                 self._run_coro_sync(self.async_upsert_agent_performance(perf))
                 return
             except Exception as exc:
-                logger.warning("TimescaleDB upsert_agent_performance failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("upsert_agent_performance", exc)
         self._sqlite_upsert_agent_performance(perf)
 
     def _sqlite_upsert_agent_performance(self, perf: dict[str, Any]) -> None:
@@ -680,7 +700,7 @@ class DatabaseManager:
             try:
                 return self._run_coro_sync(self.async_get_recent_signals(limit))
             except Exception as exc:
-                logger.warning("TimescaleDB get_recent_signals failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("get_recent_signals", exc)
         return self._sqlite_get_recent_signals(limit)
 
     def _sqlite_get_recent_signals(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -702,7 +722,7 @@ class DatabaseManager:
             try:
                 return self._run_coro_sync(self.async_get_forensics(limit))
             except Exception as exc:
-                logger.warning("TimescaleDB get_forensics failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("get_forensics", exc)
         return self._sqlite_get_forensics(limit)
 
     def _sqlite_get_forensics(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -721,7 +741,7 @@ class DatabaseManager:
             try:
                 return self._run_coro_sync(self.async_get_paper_trades(limit))
             except Exception as exc:
-                logger.warning("TimescaleDB get_paper_trades failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("get_paper_trades", exc)
         return self._sqlite_get_paper_trades(limit)
 
     def _sqlite_get_paper_trades(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -734,7 +754,7 @@ class DatabaseManager:
             try:
                 return self._run_coro_sync(self.async_get_agent_performance())
             except Exception as exc:
-                logger.warning("TimescaleDB get_agent_performance failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("get_agent_performance", exc)
         return self._sqlite_get_agent_performance()
 
     def _sqlite_get_agent_performance(self) -> list[dict[str, Any]]:
@@ -748,7 +768,7 @@ class DatabaseManager:
                 self._run_coro_sync(self.async_save_macro_cache(payload))
                 return
             except Exception as exc:
-                logger.warning("TimescaleDB save_macro_cache failed (%s); falling back to SQLite", exc)
+                self._demote_from_timescale("save_macro_cache", exc)
         self._sqlite_save_macro_cache(payload)
 
     def _sqlite_save_macro_cache(self, payload: dict[str, Any]) -> None:

@@ -2,6 +2,14 @@
 
 All notable changes to AuSight AI are documented in this file.
 
+## [Unreleased] - 2026-12-24 (runtime wiring verification fixes)
+
+### Fixed
+- `main.py` bare invocation (`python main.py`) no longer crashes with `AttributeError: 'Namespace' object has no attribute 'symbol'`; the parser now provides complete defaults for implicit monitor mode.
+- `SignalPreprocessor.clean_ohlcv` now preserves engineered feature columns instead of stripping the frame down to OHLCV, so `MetaLabeler` receives all 26 causal features plus the detected `volatility_regime` instead of an all-zero feature vector. Meta-labeler overrides in `extra_context` are also no longer evaluated eagerly.
+- `DatabaseManager` now demotes to SQLite permanently after a TimescaleDB init/connection failure instead of retrying on every synchronous read/write call and spamming fallback warnings; Flask app startup uses the same one-time fallback.
+- `config.json` now defaults `database.backend` to `"sqlite"`, matching documentation and the zero-key local default.
+
 ## [Unreleased] - 2026-12-23 (zero-key free-only cleanup)
 
 ### Changed

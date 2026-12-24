@@ -9,7 +9,7 @@
   "max_concurrent_requests": 5,
   "retry_attempts": 3,
   "database": {
-    "backend": "timescaledb",
+    "backend": "sqlite",
     "database_url": "",
     "db_path": "data/monitoring.db",
     "pool_min_size": 5,

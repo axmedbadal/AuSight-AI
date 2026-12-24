@@ -13,7 +13,30 @@ class SignalPreprocessor:
 
     @staticmethod
     def clean_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
-        return standardize_ohlcv(df)
+        """Normalize OHLCV columns while preserving engineered feature columns."""
+        clean = standardize_ohlcv(df)
+        if clean.empty or df is None or df.empty:
+            return clean
+
+        normalized = df.copy()
+        normalized.columns = [str(c).lower() for c in normalized.columns]
+        if "timestamp" not in normalized.columns:
+            return clean
+        normalized["timestamp"] = pd.to_datetime(normalized["timestamp"], utc=True, errors="coerce")
+
+        core_cols = {"timestamp", "open", "high", "low", "close", "volume", "datetime", "date"}
+        extra_cols = [c for c in normalized.columns if c not in core_cols]
+        if not extra_cols:
+            return clean
+
+        extras = (
+            normalized[["timestamp", *extra_cols]]
+            .dropna(subset=["timestamp"])
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .set_index("timestamp")
+        )
+        aligned = extras.reindex(pd.Index(clean["timestamp"])).reset_index(drop=True)
+        return pd.concat([clean.reset_index(drop=True), aligned[extra_cols].reset_index(drop=True)], axis=1)
 
     @staticmethod
     def infer_trend_direction(df: pd.DataFrame) -> str:

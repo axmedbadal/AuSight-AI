@@ -199,7 +199,10 @@ def test_sync_helpers_route_to_timescaledb_and_fall_back_to_sqlite(
     state["fail"] = True
     fallback_id = db.save_signal(record)
     assert fallback_id >= 1
+    assert db.backend == "sqlite"  # demoted once; no repeated reconnect attempts
+    connects_after_failure = state["connects"]
     recent = db.get_recent_signals(10)
     assert len(recent) == 1 and recent[0]["symbol"] == "XAU_USD"
     db.log_forensics("XAU_USD", "gate", "REJECTED", ["fallback"])
     assert len(db.get_forensics(10)) == 1
+    assert state["connects"] == connects_after_failure

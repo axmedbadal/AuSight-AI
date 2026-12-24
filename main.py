@@ -213,6 +213,8 @@ def cmd_train(args: argparse.Namespace, config: dict[str, Any]) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ausight-ai", description="AuSight AI — Forex & Gold Research Platform")
     parser.add_argument("--config", default="config.json", help="Path to config.json")
+    # Defaults so a bare ``python main.py`` (implicit monitor mode) has a complete namespace.
+    parser.set_defaults(symbol="", timeframe="", bars=250, cycles=1, sleep_cap=5, strategy="sma")
     sub = parser.add_subparsers(dest="mode")
 
     for mode_name in ("collect", "analyze", "monitor", "trade", "backtest", "train"):
@@ -256,10 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_backtest(args, config)
     if mode == "train":
         return cmd_train(args, config)
-    # Default mode: monitor
-    if not hasattr(args, "cycles"):
-        args.cycles = 1
-        args.sleep_cap = 1
+    # Default mode: monitor (parser.set_defaults provides symbol/timeframe/bars/cycles/sleep_cap)
     return cmd_monitor(args, config)
 
 

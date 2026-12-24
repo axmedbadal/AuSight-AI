@@ -57,6 +57,8 @@ class SignalGenerator:
         norm = normalize_symbol(symbol)
         clean_df = SignalPreprocessor.clean_ohlcv(df)
         regime = self.regime_detector.detect_regime(clean_df)
+        # Feed the detected regime into the meta-labeler feature schema (Section 11).
+        clean_df["volatility_regime"] = regime.value
 
         ctx = dict(extra_context or {})
         ctx["regime"] = regime.value
@@ -70,12 +72,10 @@ class SignalGenerator:
         stop_pct = (sl_pips * pip_def.pip_size) / last_price if last_price > 0 else 0.002
         tp_pct = (tp_pips * pip_def.pip_size) / last_price if last_price > 0 else 0.004
 
-        meta_prob = float(
-            ctx.get(
-                "meta_probability",
-                self.meta_labeler.predict_success_probability(clean_df),
-            )
-        )
+        if "meta_probability" in ctx and ctx["meta_probability"] is not None:
+            meta_prob = float(ctx["meta_probability"])
+        else:
+            meta_prob = float(self.meta_labeler.predict_success_probability(clean_df))
         mtf_dirs = ctx.get("mtf_directions")
         if mtf_dirs is None and mtf_frames:
             mtf_dirs = SignalPreprocessor.build_mtf_directions(mtf_frames)

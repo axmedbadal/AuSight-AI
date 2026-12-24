@@ -52,9 +52,7 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
             asyncio.run(db.init_timescaledb())
             logging.getLogger(__name__).info("TimescaleDB hypertables ready")
         except Exception as exc:
-            logging.getLogger(__name__).warning(
-                "TimescaleDB init failed (%s); synchronous helpers continue on local SQLite", exc
-            )
+            db.fallback_to_sqlite(f"init failed: {exc}")
     paper_engine = PaperTradingEngine(app_cfg)
     clock = SessionClock(app_cfg)
     macro = MacroSentimentCollector(app_cfg)

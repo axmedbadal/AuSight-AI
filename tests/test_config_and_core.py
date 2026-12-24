@@ -73,6 +73,7 @@ def test_db_backend_defaults_to_sqlite_when_no_url(monkeypatch: pytest.MonkeyPat
     monkeypatch.delenv("DB_BACKEND", raising=False)
     cfg = load_config("config.json")
     assert cfg["database"]["database_url"] == ""
+    assert cfg["database"]["backend"] == "sqlite"
 
 
 def test_config_is_free_only_without_paid_provider_keys() -> None:

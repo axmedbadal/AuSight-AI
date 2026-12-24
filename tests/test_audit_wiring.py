@@ -137,6 +137,38 @@ def test_signal_generator_derives_lead_agent_for_gate(app_config: dict, sample_o
     assert bundle.gate_result.metadata["lead_agent"] == "DLAnalysisAgent"
 
 
+def test_cli_parser_bare_invocation_defaults_are_complete() -> None:
+    from main import build_parser
+
+    args = build_parser().parse_args([])
+    assert args.mode is None
+    assert args.symbol == "" and args.timeframe == ""
+    assert args.bars == 250 and args.cycles == 1 and args.sleep_cap == 5
+
+
+def test_signal_generator_preserves_engineered_features_for_meta_labeler(
+    app_config: dict, sample_ohlcv: pd.DataFrame
+) -> None:
+    from feature_engineer import FeatureEngineer
+
+    feat = FeatureEngineer(app_config).build_features(sample_ohlcv, symbol="EUR_USD")
+    captured: dict[str, pd.DataFrame] = {}
+
+    class _SpyMetaLabeler:
+        def predict_success_probability(self, features: pd.DataFrame) -> float:
+            captured["df"] = features
+            return 0.42
+
+    sg = SignalGenerator(app_config, council=_FakeCouncil(), meta_labeler=_SpyMetaLabeler())  # type: ignore[arg-type]
+    bundle = sg.generate("EUR_USD", feat, timeframe="15m")
+    seen = captured["df"]
+    assert "dxy_change_1d" in seen.columns
+    assert seen["dxy_change_1d"].iloc[-1] == pytest.approx(feat["dxy_change_1d"].iloc[-1])
+    assert "volatility_regime" in seen.columns
+    assert seen["volatility_regime"].iloc[-1] in {"SIDEWAYS", "TRENDING_UP", "TRENDING_DOWN", "VOLATILE", "UNKNOWN"}
+    assert bundle.meta_probability == pytest.approx(0.42)
+
+
 def test_regime_detector_refits_when_series_changes() -> None:
     a = DataCollector.generate_synthetic_ohlcv("EUR_USD", "15m", bars=120, seed=1)
     b = DataCollector.generate_synthetic_ohlcv("XAU_USD", "15m", bars=120, seed=2)
