@@ -12,6 +12,8 @@ AuSight AI is an open-source, paper-trading research platform for **Gold (`XAU_U
 
 > **No real-money execution path exists in this repository.** Market data is read-only from an OANDA v20 practice account (optional, free) with Yahoo Finance and synthetic offline fallbacks; no paid or key-based data providers are used. All fills are simulated locally.
 
+For a plain-language tour of the system, architecture, safety boundaries, verification status, and current limitations, see **[ABOUT.md](ABOUT.md)**.
+
 ---
 
 ## Quick Start

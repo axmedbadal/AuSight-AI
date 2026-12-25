@@ -358,6 +358,7 @@ See `REMAINING_ISSUES.md` for the full prioritized gap tracker.
 | Document | Purpose |
 |---|---|
 | `README.md` | Overview, quick start, status, disclaimer |
+| `ABOUT.md` | Plain-language system overview, workflow, principles, and limitations |
 | `PROJECT_OVERVIEW.md` | This complete single-file guide |
 | `ARCHITECTURE.md` | Pipeline, layers, council/gate design, process model |
 | `INSTALLATION.md` | Setup, dependencies, Docker, verification |
