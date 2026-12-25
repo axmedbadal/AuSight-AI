@@ -69,3 +69,14 @@ python scripts/dependency_audit.py
 make test-fast
 python main.py analyze --symbol XAU_USD
 ```
+
+Optional free-data and integration checks:
+
+```bash
+python scripts/refresh_fx_rates.py          # keyless Yahoo FX cache overlay (data/fx_rates.json)
+python scripts/validate_agents.py --source yahoo --symbol XAU_USD   # DRL/GA causal baseline comparison
+python scripts/retrain_models.py --model both --source yahoo --symbol XAU_USD --timeframe 1h --bars 1200 --epochs 8
+python scripts/verify_oanda_practice.py     # requires free OANDA_API_KEY + OANDA_ACCOUNT_ID; read-only
+python scripts/verify_timescaledb.py --require-timescale   # requires DB_BACKEND=timescaledb + DATABASE_URL
+python -m playwright install chromium       # only needed to run tests/test_browser_e2e.py locally
+```

@@ -80,11 +80,10 @@ def test_config_is_free_only_without_paid_provider_keys() -> None:
     cfg = load_config("config.json")
     assert cfg["data_source_priority"] == ["oanda", "yahoo"]
     assert {k for k in cfg if "api_key" in k} == {"oanda_api_key"}
-    assert set(cfg["sentiment_providers"]) <= {
-        "forex_factory_calendar",
-        "dailyfx_rss",
+    assert set(cfg["sentiment_providers"]) == {
         "fxstreet_rss",
         "investing_rss",
+        "marketwatch_rss",
     }
 
 

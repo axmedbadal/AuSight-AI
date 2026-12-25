@@ -124,11 +124,13 @@ def _parse_rss_entry(entry: Any, provider_name: str, now_utc: datetime | None = 
     return NewsItem(title=title, summary=summary, source=provider_name, published_utc=ts, url=url)
 
 
+# Keyless public RSS feeds verified live in December 2026. The former DailyFX feed
+# now returns HTTP 403/timeouts and the Forex Factory weekly XML is consumed by
+# ``EconomicCalendar.refresh_from_forex_factory`` instead of the headline scraper.
 RSS_FEEDS: dict[str, str] = {
-    "dailyfx_rss": "https://www.dailyfx.com/feeds/forex-market-news",
     "fxstreet_rss": "https://www.fxstreet.com/rss/news",
     "investing_rss": "https://www.investing.com/rss/news_1.rss",
-    "forex_factory_calendar": "https://nfs.faireconomy.media/ff_calendar_thisweek.xml",
+    "marketwatch_rss": "http://feeds.marketwatch.com/marketwatch/topstories/",
 }
 
 

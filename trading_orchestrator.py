@@ -12,8 +12,10 @@ import pandas as pd
 from adaptive_retraining import AdaptiveRetrainingMonitor, RetrainingStatus
 from alpha_filters import AlphaFilterPipeline
 from ausight_ai.core.config import get_pip_definition, load_config, normalize_symbol
+from circuit_breakers import CircuitBreakerManager
 from data_collector import DataCollector
 from db_layer import DatabaseManager
+from economic_calendar import EconomicCalendar
 from feature_engineer import FeatureEngineer
 from meta_labeler import MetaLabeler
 from monitoring_system.execution_engine import PaperTradingEngine
@@ -58,10 +60,15 @@ class TradingOrchestrator:
         self.collector = collector or DataCollector(self.config)
         self.db = db or DatabaseManager(self.config)
         self.clock = SessionClock(self.config)
-        self.features = FeatureEngineer(self.config, clock=self.clock)
+        calendar = EconomicCalendar(self.config)
+        ev_cfg = self.config.get("economic_events", {}) or {}
+        if bool(ev_cfg.get("refresh_from_feed", False)):
+            timeout = int(ev_cfg.get("feed_timeout_seconds", 10))
+            calendar.refresh_from_forex_factory(timeout=timeout)
+        self.features = FeatureEngineer(self.config, clock=self.clock, calendar=calendar)
         self.regime = RegimeDetector()
         self.meta_labeler = MetaLabeler(self.config)
-        self.gate = SignalIntegrityGate(self.config, clock=self.clock, calendar=self.features.calendar)
+        self.gate = SignalIntegrityGate(self.config, clock=self.clock, calendar=calendar)
         self.signal_gen = SignalGenerator(
             self.config,
             regime_detector=self.regime,
@@ -69,7 +76,8 @@ class TradingOrchestrator:
             gate=self.gate,
         )
         self.alpha_filters = AlphaFilterPipeline()
-        self.risk_manager = RiskManager(self.config, clock=self.clock)
+        breakers = CircuitBreakerManager(self.config, clock=self.clock, calendar=calendar)
+        self.risk_manager = RiskManager(self.config, clock=self.clock, breakers=breakers)
         self.paper_engine = paper_engine or PaperTradingEngine(self.config)
         self.executor = OrderExecutor(self.config, engine=self.paper_engine, risk_manager=self.risk_manager)
         self.news_analyzer = NewsAnalyzer(self.config)

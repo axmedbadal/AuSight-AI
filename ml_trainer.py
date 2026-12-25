@@ -162,6 +162,7 @@ class MLTrainer:
         df: pd.DataFrame,
         save_dir: str | Path | None = None,
         symbol: str = "EUR_USD",
+        provenance: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Train model using chronological split + embargo (zero data leakage)."""
         torch.manual_seed(42)
@@ -260,6 +261,8 @@ class MLTrainer:
             "feature_cols": self.feature_cols,
             "horizons": self.config.horizons,
         }
+        if provenance is not None:
+            metrics["provenance"] = provenance
 
         if save_dir is not None:
             self.save(save_dir, symbol=symbol, metadata=metrics)

@@ -94,10 +94,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
       - name: Run unit, integration, property, and ML tests
-        run: pytest tests/ -m "not smoke" -q --timeout=180
+        run: pytest tests/ -m "not smoke and not browser" -q --timeout=180
+      - name: Run browser end-to-end tests
+        run: pytest tests/test_browser_e2e.py -m browser -q --timeout=180
       - name: Run CLI and dashboard API smoke tests
         run: pytest tests/ -m smoke -q --timeout=180
+      - name: Live TimescaleDB schema and persistence roundtrip
+        env:
+          DB_BACKEND: timescaledb
+          DATABASE_URL: postgresql://ausight:ausight_test_password@localhost:5432/ausight_test
+        run: python scripts/verify_timescaledb.py --require-timescale
 
   docker-build:
     name: Docker build & compose validation

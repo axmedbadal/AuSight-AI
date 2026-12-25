@@ -19,7 +19,7 @@
 4. **Leakage Prevention (ML):** Chronological splits only, scaler fit on train fold only, purge/embargo overlapping horizon bars, strictly causal features.
 5. **No CDN in Dashboard:** All HTML/CSS/JS served locally from `monitoring_system/static/` and `monitoring_system/templates/`.
 6. **Lazy ML Imports:** `main.py` imports heavy ML modules (`torch`, `ml_trainer`, `heterogeneous_ensemble`, `shap_explainer`) lazily so CLI startup stays fast.
-7. **Honesty Standard:** README, `AuSight-AI-build-prompt.md` Sections 21/23, and `REMAINING_ISSUES.md` must stay synced with actual behavior and preserve the disclaimer block verbatim. Current truth: the 15-agent `CouncilOrchestrator` is the live path; `DRLAgent` (tabular Q-learning) and `AdaptiveGAAgent` (deterministic GA) are implemented but their out-of-sample edge is unvalidated; shipped `models/` artifacts are synthetic smoke weights; live OANDA practice connectivity is unverified without credentials.
+7. **Honesty Standard:** README, `AuSight-AI-build-prompt.md` Sections 21/23, and `REMAINING_ISSUES.md` must stay synced with actual behavior and preserve the disclaimer block verbatim. Current truth: the 15-agent `CouncilOrchestrator` is the live path; `DRLAgent` (tabular Q-learning) and `AdaptiveGAAgent` (deterministic GA) are implemented and causally validated with no robust demonstrated edge (`AGENT_VALIDATION.md`); shipped `models/` artifacts were retrained on real Yahoo Finance history but are uncalibrated research weights with an unstable walk-forward; live OANDA practice connectivity is unverified without operator credentials (`scripts/verify_oanda_practice.py` ready); plain PostgreSQL roundtrip verified live locally while true TimescaleDB hypertables are enforced by CI.
 
 ---
 
@@ -43,7 +43,7 @@
 - [x] `economic_calendar.py` — NFP/FOMC/CPI/ECB/BoE/BoJ schedule + free Forex Factory RSS + blackout checker
 - [x] `feed_health.py` — fail-safe `DEGRADED` default until fresh bar/tick arrives
 - [x] `data_collector.py` — free-only priority failover (`oanda` -> `yahoo`) with synthetic offline fallback, OHLCV normalization
-- [x] `sentiment_providers.py` — free/keyless DailyFX, FXStreet, Investing.com, Forex Factory RSS
+- [x] `sentiment_providers.py` — free/keyless FXStreet, Investing.com, MarketWatch RSS (Forex Factory weekly XML is parsed by `EconomicCalendar`)
 - [x] `news_analyzer.py` — VADER + keyword forex sentiment scoring (`[-1, +1]`)
 - [x] `macro_sentiment.py` — DXY, US10Y, VIX, S&P 500, Gold-Silver ratio, Fed funds rate, rate differentials
 - [x] `price_streamer.py` — read-only OANDA v20 practice pricing-stream consumer + `StreamingPriceCache` (optional, wired into orchestrator/CLI); OHLCV candles still REST-polled
@@ -61,7 +61,7 @@
 ### Phase 4: 15-Agent Council, Integrity Gate, Risk & Execution
 - [x] `ausight_ai/agents/seasonality_agent.py` — `WEEKLY_SEASONAL_BIAS` + EOM/overlap/Friday-squaring/quarter-end USD
 - [x] `ausight_ai/agents/pairs_trading_agent.py` — cointegration / spread z-score using `PAIR_MAP`
-- [x] `council_v2.py` — 15 agents across 4 committees (`Technical 1.0`, `ML 0.9`, `Execution 0.8`, `Sentiment 0.6`), `CouncilOrchestrator`, `CouncilSignal`, `AgentPerformance` auto-disable; `DRLAgent` deterministic tabular Q-learning and `AdaptiveGAAgent` deterministic GA (implemented, edge unvalidated)
+- [x] `council_v2.py` — 15 agents across 4 committees (`Technical 1.0`, `ML 0.9`, `Execution 0.8`, `Sentiment 0.6`), `CouncilOrchestrator`, `CouncilSignal`, `AgentPerformance` auto-disable; `DRLAgent` deterministic tabular Q-learning and `AdaptiveGAAgent` deterministic GA (implemented; causal validation shows no robust edge, see `AGENT_VALIDATION.md`)
 - [x] `hierarchical_consensus_manager.py`, `dynamic_committee_weights.py`, `ensemble_diversity_tracker.py`
 - [x] `signal_integrity_gate.py` — 8 mandatory fail-closed checks + session/news-blackout/Friday-close checks + `MTF_RULES` + `REGIME_PERMISSIONS`
 - [x] `alpha_filters.py`, `signal_preprocessor.py`, `signal_generator.py`, `probation_manager.py`
@@ -79,9 +79,9 @@
 - [x] `monitoring_system/monitoring_api.py` — Flask + Socket.IO REST + WebSocket API
 - [x] `monitoring_system/templates/` & `monitoring_system/static/` — 9 views (Live, Trading, Forensics, Backtest, Intelligence, Agents, Validation, Reports, Settings), 100% local assets (no CDN)
 
-### Phase 6: Verification, Scripts, Tests (600+) & Documentation
-- [x] `scripts/` — `dependency_audit.py`, `import_smoke.py`, `benchmark_pipeline.py`
-- [x] `tests/` — 684 pytest tests (681 non-smoke + 3 smoke; unit, integration, property-based accounting, ML, Playwright browser E2E, audit/feature regression tests)
+### Phase 6: Verification, Scripts, Tests (700+) & Documentation
+- [x] `scripts/` — `dependency_audit.py`, `import_smoke.py`, `benchmark_pipeline.py`, `refresh_fx_rates.py`, `verify_oanda_practice.py`, `verify_timescaledb.py`, `retrain_models.py`, `validate_agents.py`
+- [x] `tests/` — 704 pytest tests (701 non-smoke + 3 smoke; unit, integration, property-based accounting, ML, Playwright browser E2E, TimescaleDB/plain-PG routing, gap-solution script tests)
 - [x] `docs/` — architecture SVG/banner artwork
 - [x] All 17 mandatory docs (`README.md`, `ARCHITECTURE.md`, `INSTALLATION.md`, `CONFIGURATION.md`, `DATABASE.md`, `BACKTESTING.md`, `RISK_MANAGEMENT.md`, `MODEL_TRAINING.md`, `API.md`, `TROUBLESHOOTING.md`, `ROADMAP.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `RELEASE_NOTES.md`, `REMAINING_ISSUES.md`, `FINSIGHT_PARITY.md`)
 
@@ -106,15 +106,17 @@ pytest -m smoke
 mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_integrity_gate.py
 ```
 
-### Latest verification snapshot (2026-12-23)
+### Latest verification snapshot (2026-12-25)
 
 - `python -m compileall -q .` — pass
 - `ruff check .` — all checks passed
 - `mypy ausight_ai session_clock.py economic_calendar.py risk_manager.py signal_integrity_gate.py feed_health.py` — no issues (12 files)
-- `pytest -m "not smoke"` — 681 tests passed (unit, integration, property, ML, timescale mock routing, streaming, remaining features, and Playwright browser E2E locally with Chromium; ~3 min on CPU)
+- `python scripts/import_smoke.py` — 44 modules imported cleanly; `python scripts/dependency_audit.py` — 16 runtime modules verified
+- `pytest -m "not smoke and not browser"` — 700 tests passed; `pytest tests/test_browser_e2e.py -m browser` — 1 passed (Playwright + Chromium locally; 701 non-smoke total; ~6.5 min + ~1.5 min on CPU)
 - `pytest -m smoke` — all 3 CLI/API smoke tests passed
+- Live checks: `scripts/refresh_fx_rates.py` wrote 7 keyless Yahoo rates; `scripts/retrain_models.py --source yahoo` retrained both models on 1,200 real XAU_USD 1h bars; `scripts/validate_agents.py` produced honest baseline comparisons (`AGENT_VALIDATION.md`); `scripts/verify_timescaledb.py` passed a full live plain-PostgreSQL roundtrip against a temporary local database (extension absent) and correctly fails with `--require-timescale`.
 - Dashboard assets verified 100% local (no CDN) by browser E2E request capture and no broker order-submission endpoints exist
-- Open verification gap: live OANDA practice connectivity/credentials remains unverified in this environment (see `REMAINING_ISSUES.md`)
+- Open verification gap: live OANDA practice connectivity/credentials remains unverified in this environment (see `REMAINING_ISSUES.md`); true TimescaleDB hypertables are enforced by the CI service container.
 
 ---
 

@@ -20,6 +20,8 @@ class _FakePGConn:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.state["executed"].append((sql, args))
+        if self.state.get("fail_extension") and "CREATE EXTENSION" in sql:
+            raise RuntimeError("extension timescaledb is not available")
         return "OK"
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
@@ -73,6 +75,24 @@ def test_init_timescaledb_creates_all_tables(monkeypatch: pytest.MonkeyPatch, ap
     sql_text = "\n".join(sql for sql, _ in state["executed"])
     for table in ("candles", "signals", "forensics_events", "paper_trades", "agent_performance", "macro_cache"):
         assert f"CREATE TABLE IF NOT EXISTS {table}" in sql_text
+    assert "create_hypertable('signals'" in sql_text
+    assert db.timescale_extension_enabled is True
+    assert state["closed"] >= 1
+
+
+def test_init_timescaledb_plain_postgres_fallback_without_extension(
+    monkeypatch: pytest.MonkeyPatch, app_config: dict[str, Any]
+) -> None:
+    state = _install_fake_asyncpg(monkeypatch)
+    state["fail_extension"] = True
+    db = DatabaseManager(_pg_config(app_config))
+    asyncio.run(db.init_timescaledb())
+    sql_text = "\n".join(sql for sql, _ in state["executed"])
+    for table in ("candles", "signals", "forensics_events", "paper_trades", "agent_performance", "macro_cache"):
+        assert f"CREATE TABLE IF NOT EXISTS {table}" in sql_text
+    assert "create_hypertable" not in sql_text
+    assert db.timescale_extension_enabled is False
+    assert db.backend == "timescaledb"
     assert state["closed"] >= 1
 
 
@@ -107,6 +127,19 @@ def test_async_repository_writes_and_reads(monkeypatch: pytest.MonkeyPatch, app_
     assert any("INSERT INTO paper_trades" in s and "ON CONFLICT" in s for s in executed_sql)
     assert any("INSERT INTO agent_performance" in s for s in executed_sql)
     assert any("INSERT INTO macro_cache" in s for s in executed_sql)
+    # asyncpg requires real datetime objects (not ISO strings) for timestamptz params.
+    def _params(marker: str, clause: str = "INSERT") -> tuple[Any, ...]:
+        for sql, args in state["executed"]:
+            if clause in sql and marker in sql:
+                return args
+        raise AssertionError(f"no {clause} for {marker}")
+
+    assert isinstance(_params("INSERT INTO signals")[0], datetime)
+    assert isinstance(_params("INSERT INTO forensics_events")[0], datetime)
+    trade_args = _params("INSERT INTO paper_trades")
+    assert isinstance(trade_args[7], datetime) and trade_args[8] is None
+    assert _params("INSERT INTO agent_performance")[7] is None
+    assert isinstance(_params("INSERT INTO macro_cache")[0], datetime)
 
     ts = datetime(2026, 6, 10, 14, 30, tzinfo=timezone.utc)
     state["signal_rows"] = [

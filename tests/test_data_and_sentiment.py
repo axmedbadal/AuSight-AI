@@ -141,7 +141,7 @@ def test_synthetic_ohlcv_valid_across_universe(symbol: str, tf: str) -> None:
 )
 def test_news_analyzer_fx_lexicon_and_filtering(symbol: str, headline: str, expected_sign: int) -> None:
     analyzer = NewsAnalyzer()
-    items = [NewsItem(title=headline, summary="", source="dailyfx_rss", published_utc=datetime.now(timezone.utc))]
+    items = [NewsItem(title=headline, summary="", source="fxstreet_rss", published_utc=datetime.now(timezone.utc))]
     rep = analyzer.score_items(symbol, items)
     assert rep.article_count == 1
     assert rep.score * expected_sign > 0

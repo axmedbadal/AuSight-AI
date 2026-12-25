@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path("config.json")
 
@@ -127,12 +131,13 @@ class PipDefinition:
 
 
 class CurrencyConverter:
-    """Static FX converter using USD value per unit of currency.
+    """FX converter using USD value per unit of currency.
 
     Rates come from ``DEFAULT_FX_RATES_USD_PER_UNIT`` merged with the optional
-    ``fx_rates_usd_per_unit`` config block. This keeps paper-account conversion
-    deterministic and offline; production deployments can refresh the table from
-    a market-data feed.
+    ``fx_rates_usd_per_unit`` config block and, when configured, a fresh keyless
+    Yahoo Finance cache produced by ``scripts/refresh_fx_rates.py``
+    (``fx_rates_cache_file``). Static defaults remain the deterministic offline
+    fallback when the cache is missing/stale/malformed.
     """
 
     def __init__(
@@ -182,12 +187,79 @@ def get_account_currency(config: dict[str, Any] | None = None) -> str:
     return code if len(code) == 3 and code.isalpha() else DEFAULT_ACCOUNT_CURRENCY
 
 
+def load_fx_rates_cache(
+    cache_path: str | Path,
+    max_age_hours: float = 24.0,
+    now_utc: datetime | None = None,
+) -> dict[str, float]:
+    """Load a fresh ``rates_usd_per_unit`` overlay written by ``scripts/refresh_fx_rates.py``.
+
+    Fails closed to an empty dict when the file is missing, malformed, or older than
+    ``max_age_hours`` (use ``max_age_hours <= 0`` to ignore age). Only positive finite
+    rates for 3-letter currency codes are accepted.
+    """
+    path = Path(cache_path)
+    if not str(cache_path).strip() or not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("Ignoring unreadable FX rates cache %s: %s", path, exc)
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    if max_age_hours > 0:
+        raw_ts = str(payload.get("generated_at_utc", "") or "").strip()
+        if not raw_ts:
+            logger.warning("Ignoring FX rates cache %s without generated_at_utc", path)
+            return {}
+        try:
+            generated = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        except ValueError:
+            logger.warning("Ignoring FX rates cache %s with invalid generated_at_utc", path)
+            return {}
+        if generated.tzinfo is None:
+            generated = generated.replace(tzinfo=timezone.utc)
+        now = now_utc or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        age_hours = (now.astimezone(timezone.utc) - generated.astimezone(timezone.utc)).total_seconds() / 3600.0
+        if age_hours < -0.25 or age_hours > max_age_hours:
+            logger.warning("Ignoring FX rates cache %s (age %.1fh > %.1fh)", path, age_hours, max_age_hours)
+            return {}
+    raw_rates = payload.get("rates_usd_per_unit")
+    if not isinstance(raw_rates, dict):
+        return {}
+    out: dict[str, float] = {}
+    for code, value in raw_rates.items():
+        code_u = str(code).strip().upper()
+        if len(code_u) != 3 or not code_u.isalpha():
+            continue
+        try:
+            val = float(value)
+        except (TypeError, ValueError):
+            continue
+        if val > 0 and val == val and val != float("inf"):
+            out[code_u] = val
+    if "USD" in out:
+        out["USD"] = 1.0
+    return out
+
+
 def get_currency_converter(config: dict[str, Any] | None = None) -> CurrencyConverter:
     """Build a ``CurrencyConverter`` for the configured account currency and rates."""
     cfg = config or {}
     acct = get_account_currency(cfg)
-    rates = cfg.get("fx_rates_usd_per_unit", {})
-    converter = CurrencyConverter(rates_usd_per_unit=rates if isinstance(rates, dict) else None, account_currency=acct)
+    raw_rates = cfg.get("fx_rates_usd_per_unit", {})
+    rates: dict[str, Any] = dict(raw_rates) if isinstance(raw_rates, dict) else {}
+    cache_file = str(cfg.get("fx_rates_cache_file", "") or "").strip()
+    if cache_file:
+        try:
+            max_age = float(cfg.get("fx_rates_cache_max_age_hours", 24.0))
+        except (TypeError, ValueError):
+            max_age = 24.0
+        rates.update(load_fx_rates_cache(cache_file, max_age_hours=max_age))
+    converter = CurrencyConverter(rates_usd_per_unit=rates, account_currency=acct)
     if acct not in converter.rates_usd_per_unit:
         # Unknown base currency: fall back to USD rather than crashing paper accounting.
         converter.account_currency = DEFAULT_ACCOUNT_CURRENCY

@@ -8,9 +8,9 @@ OANDA v20 REST (practice, optional) + Yahoo Finance FX (free, keyless) + synthet
         v
 data_collector.py  --->  feed_health.py (DEGRADED default, fail-safe)
         |
-        +--> sentiment_providers.py --> news_analyzer.py (DailyFX/FXStreet/Investing RSS)
+        +--> sentiment_providers.py --> news_analyzer.py (FXStreet/Investing/MarketWatch RSS)
         +--> macro_sentiment.py (DXY, US10Y, VIX, S&P 500, Gold-Silver ratio)
-        +--> session_clock.py (24/5 UTC sessions) & economic_calendar.py (NFP/CPI/FOMC)
+        +--> session_clock.py (24/5 UTC sessions) & economic_calendar.py (Forex Factory weekly XML + NFP/CPI/FOMC)
         |
         v
 feature_engineer.py (OHLCV validation -> 70+ causal indicators + macro/session features)

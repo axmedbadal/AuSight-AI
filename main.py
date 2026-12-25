@@ -155,7 +155,30 @@ def cmd_train(args: argparse.Namespace, config: dict[str, Any]) -> int:
 
     sym = normalize_symbol(args.symbol or "XAU_USD")
     tf = args.timeframe or config.get("default_timeframe", "15m")
-    df = DataCollector.generate_synthetic_ohlcv(sym, timeframe=tf, bars=max(args.bars, 320))
+    source_name = str(getattr(args, "source", "synthetic") or "synthetic").lower()
+    provenance: dict[str, Any] = {
+        "source": "synthetic",
+        "generator": "DataCollector.generate_synthetic_ohlcv",
+        "symbol": sym,
+        "timeframe": tf,
+        "requested_bars": int(max(args.bars, 320)),
+    }
+    if source_name == "yahoo":
+        yahoo_cfg = dict(config)
+        yahoo_cfg["data_source_priority"] = ["yahoo"]
+        res = DataCollector(yahoo_cfg).collect_ohlcv(sym, timeframe=tf, count=max(args.bars, 320))
+        df = res.data
+        provenance = {
+            "source": res.source,
+            "feed": "Yahoo Finance public chart endpoint (keyless)",
+            "symbol": sym,
+            "timeframe": tf,
+            "bars": int(len(df)),
+            "start_utc": df["timestamp"].iloc[0].isoformat(),
+            "end_utc": df["timestamp"].iloc[-1].isoformat(),
+        }
+    else:
+        df = DataCollector.generate_synthetic_ohlcv(sym, timeframe=tf, bars=max(args.bars, 320))
     fe = FeatureEngineer(config)
     feat_df = fe.build_features(df, symbol=sym)
 
@@ -184,6 +207,29 @@ def cmd_train(args: argparse.Namespace, config: dict[str, Any]) -> int:
         ml = MetaLabeler(config)
         report = ml.train(feat_df, labels)
         saved = ml.save() if ml.model is not None else None
+        if saved is not None:
+            meta_path = saved.with_name("meta_labeler_meta.json")
+            import json as _json
+
+            meta_path.write_text(
+                _json.dumps(
+                    {
+                        "symbol": sym,
+                        "timeframe": tf,
+                        "provenance": provenance,
+                        "walk_forward": {
+                            "rounds_completed": report.rounds_completed,
+                            "mean_win_rate": report.mean_win_rate,
+                            "std_win_rate": report.std_win_rate,
+                            "min_win_rate": report.min_win_rate,
+                            "flagged_unstable": report.flagged_unstable,
+                            "reasons": report.reasons,
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         print(
             f"[TRAIN] {sym} meta-labeler rounds={report.rounds_completed} "
             f"mean_wr={report.mean_win_rate:.3f} unstable={report.flagged_unstable} "
@@ -202,7 +248,12 @@ def cmd_train(args: argparse.Namespace, config: dict[str, Any]) -> int:
         num_layers=1,
     )
     trainer = MLTrainer(m_cfg)
-    metrics = trainer.train(feat_df, save_dir=config.get("models_dir", "models"), symbol=sym)
+    metrics = trainer.train(
+        feat_df,
+        save_dir=config.get("models_dir", "models"),
+        symbol=sym,
+        provenance=provenance,
+    )
     print(
         f"[TRAIN] {sym} model={args.model_type} epochs={metrics['epochs_run']} "
         f"best_val_loss={metrics['best_val_loss']:.6f}"
@@ -238,6 +289,12 @@ def build_parser() -> argparse.ArgumentParser:
                 help="Neural architecture or 'meta' for the XGBoost meta-labeler",
             )
             p.add_argument("--epochs", type=int, default=8)
+            p.add_argument(
+                "--source",
+                choices=["synthetic", "yahoo"],
+                default="synthetic",
+                help="Training data source (synthetic offline or live keyless Yahoo Finance history)",
+            )
     return parser
 
 

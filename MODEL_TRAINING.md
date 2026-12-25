@@ -12,6 +12,8 @@ Supported PyTorch architectures (`ModelConfig`):
 
 ```bash
 python main.py train --symbol XAU_USD --model-type lstm --epochs 20
+# Train on real keyless Yahoo Finance history instead of synthetic smoke bars:
+python main.py train --symbol XAU_USD --model-type lstm --source yahoo --bars 1200 --epochs 8
 ```
 
 ### Uncertainty Estimates (`predict_with_uncertainty`)
@@ -47,12 +49,16 @@ XGBoost classifier estimating `P(TP hit before SL within 24 candles)` across the
 
 Training / loading:
 ```bash
-python main.py train --model-type meta --symbol XAU_USD --bars 600
+python main.py train --model-type meta --symbol XAU_USD --source yahoo --bars 1200
 ```
-`MetaLabeler.save()` writes `<models_dir>/meta_labeler.json`; `MetaLabeler` auto-loads it at startup. If no model is present the gate's `meta_probability >= 0.75` check remains fail-closed.
+`MetaLabeler.save()` writes `<models_dir>/meta_labeler.json`; `MetaLabeler` auto-loads it at startup. `--source yahoo` fails closed if the public chart endpoint fails rather than silently training on synthetic bars; `--source synthetic` (default) is for offline smoke checks. If no model is present the gate's `meta_probability >= 0.75` check remains fail-closed.
 
-### Shipped Smoke Artifacts (Not Production-Calibrated)
-`models/` ships `meta_labeler.json`, `xau_usd_lstm.pt`, `xau_usd_lstm_meta.json`, and `models/README.md` so load/inference/uncertainty paths can be exercised in a fresh checkout. They were trained on **synthetic** OHLCV bars; the meta-labeler walk-forward report was flagged `unstable=True` and the LSTM was trained for 2 epochs. Treat them only as smoke weights; retrain on collected historical candles before any forward paper session.
+### Shipped Artifacts (Real-Data Research Weights, Not Validated)
+`models/` ships `meta_labeler.json`, `meta_labeler_meta.json`, `xau_usd_lstm.pt`, `xau_usd_lstm_meta.json`, and `models/README.md`. They were regenerated with `python scripts/retrain_models.py --model both --source yahoo --symbol XAU_USD --timeframe 1h --bars 1200 --epochs 8` on 1,200 real Yahoo Finance `GC=F` 1h bars (2026-10-09 to 2026-12-24). They are no longer synthetic smoke weights, but they are **not production-calibrated**: the meta-labeler walk-forward was flagged `unstable=True` (30 rounds, mean accuracy `0.547`, std `0.214`, min `0.115`), and the LSTM's low validation loss on a short sample does not demonstrate predictive edge. Provenance is embedded in the LSTM metadata JSON and recorded in `models/meta_labeler_meta.json` and `models/README.md`. Retrain and re-validate before any forward paper session.
+
+### Reproducible Retraining & Agent Validation Scripts
+- `scripts/retrain_models.py`: fetches Yahoo (or explicit synthetic) history, builds causal `FeatureEngineer` features with a live macro snapshot (falling back to recorded defaults if macro fetch fails), trains the XGBoost meta-labeler with walk-forward metrics sidecar and the PyTorch LSTM with embedded provenance.
+- `scripts/validate_agents.py`: causal walk-forward validation of `DRLAgent` and `AdaptiveGAAgent` vs SMA/buy-and-hold/flat-cash baselines with turnover costs and `bars_per_year / stride` Sharpe annualization. Measured results are documented in `AGENT_VALIDATION.md` and show no robust edge.
 
 ---
 

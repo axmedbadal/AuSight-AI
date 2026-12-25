@@ -22,6 +22,10 @@ def app_config(tmp_path: Path) -> dict[str, Any]:
     cfg["models_dir"] = str(tmp_path / "models")
     cfg["output_dir"] = str(tmp_path / "output")
     cfg["logs_dir"] = str(tmp_path / "logs")
+    # Keep unit tests deterministic/offline: runtime config enables the live calendar
+    # refresh and cached FX overlay; tests opt out unless they exercise those paths.
+    cfg.setdefault("economic_events", {})["refresh_from_feed"] = False
+    cfg["fx_rates_cache_file"] = ""
     return cfg
 
 

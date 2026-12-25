@@ -114,6 +114,7 @@ class DatabaseManager:
             else "sqlite"
         )
         self.db_path = Path(str(db_cfg.get("db_path", "data/monitoring.db")))
+        self.timescale_extension_enabled: bool = False
         # Always prepare the local SQLite schema: it is the default backend and the
         # outage fallback when TimescaleDB is configured.
         self._init_sqlite()
@@ -167,7 +168,15 @@ class DatabaseManager:
 
         conn = await asyncpg.connect(self.database_url)
         try:
-            await conn.execute("CREATE EXTENSION IF NOT EXISTS timescaledb;")
+            timescale_ready = True
+            try:
+                await conn.execute("CREATE EXTENSION IF NOT EXISTS timescaledb;")
+            except Exception as exc:  # noqa: BLE001 - plain PostgreSQL lacks the extension/privileges
+                timescale_ready = False
+                logger.warning(
+                    "TimescaleDB extension unavailable (%s); creating plain PostgreSQL tables without hypertables",
+                    exc,
+                )
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS candles (
@@ -184,7 +193,8 @@ class DatabaseManager:
                 );
                 """
             )
-            await conn.execute("SELECT create_hypertable('candles', 'timestamp', if_not_exists => TRUE);")
+            if timescale_ready:
+                await conn.execute("SELECT create_hypertable('candles', 'timestamp', if_not_exists => TRUE);")
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS signals (
@@ -206,7 +216,8 @@ class DatabaseManager:
                 );
                 """
             )
-            await conn.execute("SELECT create_hypertable('signals', 'timestamp', if_not_exists => TRUE);")
+            if timescale_ready:
+                await conn.execute("SELECT create_hypertable('signals', 'timestamp', if_not_exists => TRUE);")
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS forensics_events (
@@ -220,9 +231,10 @@ class DatabaseManager:
                 );
                 """
             )
-            await conn.execute(
-                "SELECT create_hypertable('forensics_events', 'timestamp', if_not_exists => TRUE);"
-            )
+            if timescale_ready:
+                await conn.execute(
+                    "SELECT create_hypertable('forensics_events', 'timestamp', if_not_exists => TRUE);"
+                )
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS paper_trades (
@@ -268,6 +280,7 @@ class DatabaseManager:
                 );
                 """
             )
+            self.timescale_extension_enabled = timescale_ready
         finally:
             await conn.close()
 
@@ -298,8 +311,26 @@ class DatabaseManager:
             return value.astimezone(timezone.utc).isoformat()
         return value
 
+    @staticmethod
+    def _as_utc_datetime(value: Any) -> datetime | None:
+        """Coerce ISO strings/datetimes into aware UTC datetimes for asyncpg timestamptz params."""
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            dt = value
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        else:
+            raise TypeError(f"Unsupported timestamp value: {type(value).__name__}")
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
     async def async_save_signal(self, record: dict[str, Any]) -> int:
-        ts = str(record.get("timestamp") or datetime.now(timezone.utc).isoformat())
+        ts = self._as_utc_datetime(record.get("timestamp")) or datetime.now(timezone.utc)
         conn = await self._pg_connection()
         try:
             row = await conn.fetchrow(
@@ -341,7 +372,7 @@ class DatabaseManager:
         details: dict[str, Any] | None = None,
         timestamp: str | None = None,
     ) -> None:
-        ts = timestamp or datetime.now(timezone.utc).isoformat()
+        ts = self._as_utc_datetime(timestamp) or datetime.now(timezone.utc)
         conn = await self._pg_connection()
         try:
             await conn.execute(
@@ -360,6 +391,8 @@ class DatabaseManager:
             await conn.close()
 
     async def async_save_paper_trade(self, trade: dict[str, Any]) -> None:
+        opened_at = self._as_utc_datetime(trade["opened_at_utc"])
+        closed_at = self._as_utc_datetime(trade.get("closed_at_utc"))
         conn = await self._pg_connection()
         try:
             await conn.execute(
@@ -396,8 +429,8 @@ class DatabaseManager:
                 float(trade["lots"]),
                 float(trade["entry_price"]),
                 trade.get("exit_price"),
-                str(trade["opened_at_utc"]),
-                trade.get("closed_at_utc"),
+                opened_at,
+                closed_at,
                 float(trade.get("gross_pnl", 0.0)),
                 float(trade.get("commission", 0.0)),
                 float(trade.get("slippage_cost", 0.0)),
@@ -410,6 +443,7 @@ class DatabaseManager:
             await conn.close()
 
     async def async_upsert_agent_performance(self, perf: dict[str, Any]) -> None:
+        disabled_at = self._as_utc_datetime(perf.get("disabled_at_utc"))
         conn = await self._pg_connection()
         try:
             await conn.execute(
@@ -435,14 +469,14 @@ class DatabaseManager:
                 int(perf.get("wins", 0)),
                 int(perf.get("losses", 0)),
                 bool(perf.get("disabled")),
-                perf.get("disabled_at_utc"),
+                disabled_at,
                 str(perf.get("disabled_reason", "")),
             )
         finally:
             await conn.close()
 
     async def async_save_macro_cache(self, payload: dict[str, Any]) -> None:
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = datetime.now(timezone.utc)
         conn = await self._pg_connection()
         try:
             await conn.execute(

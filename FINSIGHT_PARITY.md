@@ -20,7 +20,7 @@ This document maps every FinSight-AI module into AuSight AI, specifying which co
 |---|---|
 | `config.json` & `ausight_ai/core/config.py` | Replaced crypto pairs with `fx_universe` (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`), added `pip_definitions`, `sessions`, `economic_events`, `pair_strategy_boosts`, `leverage_cap: 30`, plus `account_currency`/`fx_rates_usd_per_unit` multi-currency conversion and `streaming` settings |
 | `data_collector.py` | Replaced crypto exchanges with free/keyless OANDA v20 REST (practice, optional) -> Yahoo Finance FX failover, plus synthetic offline bars |
-| `sentiment_providers.py` & `news_analyzer.py` | Replaced crypto feeds with DailyFX, FXStreet, Investing.com RSS, Forex Factory calendar, and FX keyword lexicon |
+| `sentiment_providers.py` & `news_analyzer.py` | Replaced crypto feeds with keyless FXStreet, Investing.com, and MarketWatch RSS, Forex Factory weekly XML calendar (parsed by `EconomicCalendar`), and FX keyword lexicon |
 | `macro_sentiment.py` | Added DXY (`DX-Y.NYB`), US 10Y (`^TNX`), VIX (`^VIX`), S&P 500 (`^GSPC`), Gold-Silver ratio, Fed funds rate, and policy rate differentials |
 | `feature_engineer.py` & `ausight_ai/core/indicators.py` | Added session-scoped VWAP reset, pip spreads, session/NFP/FOMC timing, and macro features |
 | `meta_labeler.py` | Replaced crypto microstructure features with the exact 26 FX/macro/session `FEATURE_NAMES` |
@@ -94,7 +94,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `regime_detector.py` | Mirrored | `regime_detector.py` (4-state Gaussian HMM) |
 | `report_writer.py` | Mirrored | `report_writer.py` |
 | `risk_manager.py` | Adapted | `risk_manager.py` (pip-aware stops, lots, 30:1 leverage cap, weekend VaR surcharge) |
-| `sentiment_providers.py` | Adapted | `sentiment_providers.py` (free/keyless DailyFX, FXStreet, Investing.com, Forex Factory RSS) |
+| `sentiment_providers.py` | Adapted | `sentiment_providers.py` (free/keyless FXStreet, Investing.com, MarketWatch RSS; Forex Factory weekly XML is parsed by `EconomicCalendar`) |
 | `shap_explainer.py` | Mirrored | `shap_explainer.py` |
 | `signal_generator.py` | Adapted | `signal_generator.py` (Regime -> Council -> Meta-Labeler -> Gate) |
 | `signal_integrity_gate.py` | Adapted | `signal_integrity_gate.py` (8 fail-closed checks + session/news/Friday-close rules) |
@@ -140,7 +140,7 @@ The matrix below cross-checks every Python module, subpackage, and auxiliary fil
 | `error_handling/` package (`config_manager.py`, `exceptions`, `recovery`, `monitoring`, `utils`) | Not mirrored as a package | AuSight enforces fail-closed exception handling in `signal_integrity_gate.py`, `risk_manager.py`, `circuit_breakers.py`, `feed_health.py`, and structured logging in `logging_config.py` |
 | `scripts/audit_dependencies.py`, `import_smoke.py` | Adapted | `scripts/dependency_audit.py`, `scripts/import_smoke.py` |
 | `scripts/benchmark.py`, `scripts/check_secrets_scan.py`, `scripts/make_social_preview.py` | Not mirrored | AuSight uses `scripts/benchmark_pipeline.py`, `.dockerignore`/git hygiene, and local `docs/` artwork |
-| `tests/` (FinSight suite) | New suite | AuSight `tests/` with 681 non-smoke + 3 smoke tests (domain-specific, paper-trading, property-based accounting, audit/feature regression, Playwright browser E2E) |
+| `tests/` (FinSight suite) | New suite | AuSight `tests/` with 701 non-smoke + 3 smoke tests (domain-specific, paper-trading, property-based accounting, audit/feature regression, Playwright browser E2E) |
 | `session_clock.py` | New (AuSight only) | 24/5 FX session clock (Asian/London/NY/Overlap, Friday blackout, Sunday open) |
 | `economic_calendar.py` | New (AuSight only) | NFP/CPI/FOMC/ECB/BoE/BoJ events, Forex Factory RSS, 30-minute blackout windows |
 | `trading_orchestrator.py` | Adapted | `trading_orchestrator.py` |

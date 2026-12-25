@@ -10,7 +10,7 @@
 - **Expected Behavior:** The gate is fail-closed and rejects 80-95% of raw signals by design.
 - **Common rejection reasons:**
   - `Volume ratio < 2.0x`: Tick volume did not surge above 20-bar average.
-  - `Meta-labeler prob ... < 0.75`: The gate is fail-closed when no model is loaded (`0.50` default). A synthetic smoke `models/meta_labeler.json` ships for path verification; retrain on real historical candles (`python main.py train --model-type meta`) before expecting calibrated passes.
+  - `Meta-labeler prob ... < 0.75`: The gate is fail-closed when no model is loaded (`0.50` default). Shipped `models/meta_labeler.json` was retrained on real Yahoo Finance history but is uncalibrated (walk-forward flagged `unstable=True`, see `models/README.md`); retrain and re-validate on sufficient history (`python scripts/retrain_models.py --model both --source yahoo --symbol XAU_USD`) before expecting calibrated passes.
   - `News event blackout` / `Friday close blackout`: High-impact economic release within +/-30 min or Friday >= 20:30 UTC.
   - `MTF alignment`: Higher timeframes disagree on direction.
 
@@ -25,14 +25,14 @@
 ## 5. `DRLAgent` or `AdaptiveGAAgent` Behavior
 
 - `DRLAgent` now runs deterministic tabular Q-learning and `AdaptiveGAAgent` runs a deterministic genetic-algorithm optimizer over indicator-signal weights; both are wired and report `stub: false`.
-- Neither agents performs network I/O; an internal exception returns `NEUTRAL, 0.0` with a logged traceback (fail-closed). Their out-of-sample edge is unvalidated — see `REMAINING_ISSUES.md`.
+- Neither agent performs network I/O; an internal exception returns `NEUTRAL, 0.0` with a logged traceback (fail-closed). Causal walk-forward validation (`scripts/validate_agents.py`, results in `AGENT_VALIDATION.md`) shows no robust out-of-sample edge — see `REMAINING_ISSUES.md`.
 
 ## 6. OANDA Pricing Stream Not Starting
 
 - **Cause:** Missing `OANDA_API_KEY` / `OANDA_ACCOUNT_ID`, `streaming.enabled=false`, or network/auth failure.
 - **Behavior:** `main.py monitor`/`trade` logs `[STREAM] unavailable ...; falling back to REST bars`; OHLCV candles continue via REST failover. The stream is read-only (no order endpoints) and only updates the tick cache.
 
-## 7. Non-USD Account Currency / Static FX Rates
+## 7. Non-USD Account Currency / FX Rates
 
-- **Configure:** Set `account_currency` and update `fx_rates_usd_per_unit` in `config.json`. Unknown currency codes fall back to `USD`.
-- **Note:** Conversion uses the static table only; update it manually if rates drift materially.
+- **Configure:** Set `account_currency` in `config.json` (unknown/malformed codes fall back to `USD`).
+- **FX rates:** `fx_rates_usd_per_unit` provides static fail-safe defaults. Run `python scripts/refresh_fx_rates.py` to fetch keyless Yahoo Finance rates into `data/fx_rates.json` (gitignored); `get_currency_converter()` applies that overlay only while it is valid and newer than `fx_rates_cache_max_age_hours` (default 24h), otherwise it fails closed to the static table. Update static defaults manually if you run offline for long periods.

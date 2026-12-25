@@ -1,0 +1,79 @@
+{
+  "symbol": "XAU_USD",
+  "model": "xgboost_meta_labeler",
+  "trained_at_utc": "2026-12-24T20:20:15.792905+00:00",
+  "provenance": {
+    "fetched_at_utc": "2026-12-24T20:20:08.514082+00:00",
+    "source": "yahoo",
+    "feed": "Yahoo Finance public chart endpoint (keyless)",
+    "symbol": "XAU_USD",
+    "timeframe": "1h",
+    "bars": 1200,
+    "start_utc": "2026-10-09T19:00:00+00:00",
+    "end_utc": "2026-12-24T18:00:00+00:00",
+    "synthetic_warning": null,
+    "rows_with_features": 1200,
+    "macro_snapshot": {
+      "source": "live",
+      "dxy_change_1d": -0.002876748594135085,
+      "dxy_change_5d": 0.0001320126219893748,
+      "treasury_10y_yield": 5.0279998779296875,
+      "treasury_10y_change_1d": 0.0,
+      "vix_level": 14.819999694824219,
+      "vix_change_1d": -0.05484697663352,
+      "sp500_change_1d": 0.007114001711992784,
+      "fed_funds_rate": 4.25,
+      "gold_silver_ratio": 85.29694037229905,
+      "fetched_at_utc": "2026-12-24T20:20:04.229909+00:00"
+    },
+    "pipeline": "FeatureEngineer causal 70+ features; chronological split with embargo"
+  },
+  "feature_schema": [
+    "dxy_change_1d",
+    "dxy_change_5d",
+    "treasury_10y_yield",
+    "treasury_10y_change_1d",
+    "vix_level",
+    "vix_change_1d",
+    "sp500_change_1d",
+    "fed_funds_rate",
+    "rate_differential",
+    "session_current",
+    "session_overlap",
+    "days_to_nfp",
+    "days_to_fomc",
+    "is_first_friday",
+    "minutes_to_market_close",
+    "correlation_to_dxy_20d",
+    "correlation_to_gold_20d",
+    "correlation_to_sp500_20d",
+    "gold_silver_ratio",
+    "spread_bps",
+    "volume_anomaly",
+    "atr_pct",
+    "volatility_regime",
+    "time_since_last_major_move",
+    "hour_of_day",
+    "day_of_week"
+  ],
+  "label_definition": {
+    "tp_pct": 0.010968821272818433,
+    "sl_pct": 0.0054844106364092165,
+    "max_holding_candles": 24,
+    "direction_proxy": "ema_cross_5_20 sign (causal)",
+    "positive_rate": 0.3358333333333333
+  },
+  "walk_forward": {
+    "scheme": "anchored expanding walk-forward with embargo",
+    "rounds_completed": 30,
+    "mean_win_rate": 0.5474358974358974,
+    "std_win_rate": 0.21407185408496393,
+    "min_win_rate": 0.11538461538461539,
+    "flagged_unstable": true,
+    "reasons": [
+      "Window accuracy 0.115 < 0.72",
+      "Window std 0.214 > 0.05"
+    ]
+  },
+  "saved_path": "models\\meta_labeler.json"
+}

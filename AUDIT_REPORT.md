@@ -44,6 +44,22 @@ The remaining items tracked after the audit pass were completed (details and res
 | Audit Low #8 (unwired modules) | fixed | `AdaptiveRetrainingMonitor`, `ProbationManager`, and `PairReportGenerator` wired into orchestrator/API/dashboard. |
 | Live OANDA practice connectivity | **open** | No real credentials in the audit environment; cannot verify live practice candles/stream until operator supplies credentials. |
 
+### Follow-up completion — 2026-12-25 (remaining gap-closure pass)
+
+Details and residual caveats are tracked in `REMAINING_ISSUES.md`, `models/README.md`, and `AGENT_VALIDATION.md`.
+
+| Item | Status | Follow-up |
+|---|---|---|
+| Sentiment providers | fixed | Replaced dead DailyFX RSS and the non-headline Forex Factory XML sentiment entry with live-verified keyless `fxstreet_rss`, `investing_rss`, and `marketwatch_rss` (`sentiment_providers.py` / `config.json`). |
+| Forex Factory XML calendar | fixed | Parser now combines sibling `<date>` + `<time>` tags (date-only fallback for `All Day`/`Tentative` rows); one shared calendar is refreshed by `TradingOrchestrator` when `economic_events.refresh_from_feed` is true and shared across features, gate, and risk/breakers, with fail-closed builtin fallback on feed errors/rate limits. |
+| Multi-currency FX rates | fixed with cache overlay | `scripts/refresh_fx_rates.py` writes an atomic timestamped keyless Yahoo Finance cache (`data/fx_rates.json`, gitignored); `get_currency_converter()` applies it only while fresh/valid and fails closed to static `fx_rates_usd_per_unit` defaults. |
+| Shipped model weights | fixed with caveats | Regenerated `models/meta_labeler.json` and `models/xau_usd_lstm.pt` (+ metadata) on 1,200 real Yahoo Finance `XAU_USD` 1h bars via `scripts/retrain_models.py`; no longer synthetic smoke weights, but the meta walk-forward is flagged `unstable=True` (mean accuracy `0.547`, std `0.214`) and no predictive edge is demonstrated. |
+| DRL/GA validation | fixed (no robust edge) | Added causal walk-forward validation (`scripts/validate_agents.py`, `AGENT_VALIDATION.md`) with turnover costs and SMA/buy-hold/flat-cash baselines; results are sample-dependent and both agents underperformed on ~4-year daily gold. Sharpe now annualizes by decision periods (`bars_per_year / stride`). |
+| TimescaleDB persistence | fixed / live-verified where available | `init_timescaledb()` degrades to plain PostgreSQL tables when the extension is unavailable; asyncpg `timestamptz` params are coerced to aware UTC `datetime`. `scripts/verify_timescaledb.py` passed a live plain-PostgreSQL roundtrip locally and CI enforces the real TimescaleDB extension with `--require-timescale`. |
+| OANDA practice connectivity | **open (verifier ready)** | Added read-only `scripts/verify_oanda_practice.py` (practice candles across `fx_universe` + first pricing-stream `PRICE` tick, fails closed without credentials); a live run still requires operator `OANDA_API_KEY`/`OANDA_ACCOUNT_ID`. |
+| Browser E2E in CI | fixed | CI installs Playwright Chromium and runs `tests/test_browser_e2e.py` as a dedicated step. |
+| Test/CI hygiene | fixed | Added `tests/test_gap_solutions.py` and expanded `tests/test_timescale_repo.py`; CI now runs non-smoke/browser/smoke steps plus the live TimescaleDB verifier. |
+
 ---
 
 ## High Priority

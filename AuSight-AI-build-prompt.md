@@ -163,10 +163,10 @@ Strictly free/keyless data sources only; no paid or key-based data providers.
 - `feed_health.py` — feed health monitor that defaults to `DEGRADED` until fresh data arrives (fail-safe).
 
 **Sentiment & news providers** (free/keyless RSS feeds, multi-provider with failover, same pattern as FinSight):
-- Forex Factory economic calendar RSS (high-impact events)
-- DailyFX news RSS
-- FXStreet news RSS
-- Investing.com news RSS
+- Forex Factory weekly XML economic calendar (parsed by `EconomicCalendar`, high-impact events)
+- FXStreet news RSS (`fxstreet_rss`, priority 1)
+- Investing.com news RSS (`investing_rss`, priority 2)
+- MarketWatch news RSS (`marketwatch_rss`, priority 3)
 
 **Macro indicators** (fetch daily, cache in DB):
 - **DXY** (US Dollar Index) — Yahoo: `DX-Y.NYB`
@@ -207,7 +207,7 @@ Same structure as FinSight-AI. Each agent returns `(direction, confidence)` wher
 | VWAPAgent | Deviation from session VWAP — **must reset VWAP at session open** (forex VWAP is session-scoped, not cumulative like crypto) |
 | PairsTradingAgent | Cointegration signals on the pair-map below (forex has rich pairs structure) |
 | DLAnalysisAgent | RSI + MACD agreement boost (unchanged) |
-| SentimentAgent | Forex news sentiment: free DailyFX/FXStreet RSS feeds; threshold +/-0.3 |
+| SentimentAgent | Forex news sentiment: free keyless FXStreet/Investing.com/MarketWatch RSS feeds (opt-in live fetch, `news_sentiment_enabled: false` default); threshold +/-0.3 |
 | DRLAgent | Implemented deterministic tabular Q-learning policy over causal price/return states (not a deep neural network); emits directional edge with confidence. Disclose limitations in README / REMAINING_ISSUES. |
 | AdaptiveGAAgent | Implemented deterministic genetic-algorithm optimizer over indicator-signal weights with tournament selection, crossover, and mutation; emits the fittest genome's signal. Disclose limitations in README / REMAINING_ISSUES. |
 
@@ -524,7 +524,7 @@ AuSight-AI/
 +- correlation_manager.py        # cross-instrument correlation tracking
 +- portfolio_optimizer.py        # risk parity / inverse-vol allocation
 +- news_analyzer.py              # forex news sentiment
-+- sentiment_providers.py        # DailyFX, FXStreet, Investing.com RSS
++- sentiment_providers.py        # FXStreet, Investing.com, MarketWatch RSS
 +- macro_sentiment.py            # DXY, Treasury, VIX, S&P 500 macro features
 +- economic_calendar.py          # NFP, CPI, FOMC, central bank event tracking
 +- session_clock.py              # Asian/London/NY session awareness (NEW for forex)
@@ -644,10 +644,9 @@ Mirror FinSight's structure exactly, with these changes:
     "AUD_USD": { "SeasonalityAgent": 1.4, "PairsTradingAgent": { "enabled": true, "pair": "XAU_USD" } }
   },
   "sentiment_providers": {
-    "forex_factory_calendar": { "enabled": true, "priority": 1, "timeout": 15 },
-    "dailyfx_rss":            { "enabled": true, "priority": 1, "timeout": 15 },
-    "fxstreet_rss":           { "enabled": true, "priority": 2, "timeout": 15 },
-    "investing_rss":          { "enabled": true, "priority": 2, "timeout": 15 }
+    "fxstreet_rss":           { "enabled": true, "priority": 1, "timeout": 15 },
+    "investing_rss":          { "enabled": true, "priority": 2, "timeout": 15 },
+    "marketwatch_rss":        { "enabled": true, "priority": 3, "timeout": 15 }
   },
   "macro_indicators": {
     "dxy_ticker": "DX-Y.NYB",
@@ -795,9 +794,9 @@ Every document must be complete, no placeholders:
 
 ## 21. Honest Implementation Status (mandatory in README)
 
-Mirror FinSight's honesty pattern. The README's Contributing section must include a clearly-labelled **"Implementation status"** block kept in sync with this brief and the actual code (updated 2026-12-23):
+Mirror FinSight's honesty pattern. The README's Contributing section must include a clearly-labelled **"Implementation status"** block kept in sync with this brief and the actual code (updated 2026-12-25):
 
-> The **live** signal path uses the 15-agent `CouncilOrchestrator` across Technical, ML, Execution, and Sentiment committees, aggregated by `HierarchicalConsensusManager` and validated by the fail-closed 8-check `SignalIntegrityGate`. No separate 6-expert inline council exists in the repository. An optional read-only OANDA v20 practice pricing stream (`price_streamer.py`) is wired into `monitor`/`trade` as a tick cache, while OHLCV candles continue to use REST polling with failover. `DRLAgent` is a deterministic tabular Q-learning policy and `AdaptiveGAAgent` is a deterministic genetic-algorithm optimizer over indicator-signal weights; both are implemented and wired, though their out-of-sample edge has not been validated. `MLTrainer.predict_with_uncertainty()` provides Monte-Carlo-dropout uncertainty bands, and the shipped `models/` artifacts are synthetic smoke weights (see `models/README.md`), not production-calibrated models. Live OANDA practice-feed connectivity remains unverified without real credentials. These items are tracked in `REMAINING_ISSUES.md` and are not claimed as complete.
+> The **live** signal path uses the 15-agent `CouncilOrchestrator` across Technical, ML, Execution, and Sentiment committees, aggregated by `HierarchicalConsensusManager` and validated by the fail-closed 8-check `SignalIntegrityGate`. No separate 6-expert inline council exists in the repository. An optional read-only OANDA v20 practice pricing stream (`price_streamer.py`) is wired into `monitor`/`trade` as a tick cache, while OHLCV candles continue to use REST polling with failover; `python scripts/verify_oanda_practice.py` verifies live practice candles and a stream tick once credentials are supplied. `DRLAgent` is a deterministic tabular Q-learning policy and `AdaptiveGAAgent` is a deterministic genetic-algorithm optimizer over indicator-signal weights; causal baseline validation (`scripts/validate_agents.py`, results in `AGENT_VALIDATION.md`) shows no robust out-of-sample edge. `MLTrainer.predict_with_uncertainty()` provides Monte-Carlo-dropout uncertainty bands. The shipped `models/` artifacts were retrained on real Yahoo Finance `XAU_USD` 1h history (`models/README.md`), but remain uncalibrated research weights (walk-forward flagged unstable) with no demonstrated predictive edge. The economic calendar is refreshed from the free Forex Factory XML with fail-closed builtin fallback, news uses verified keyless RSS feeds (FXStreet/Investing.com/MarketWatch), FX conversion uses an optional freshness-checked keyless cache overlay (`scripts/refresh_fx_rates.py`), and plain-PostgreSQL/TimescaleDB persistence is verified by `scripts/verify_timescaledb.py` (plain PostgreSQL roundtrip live locally; TimescaleDB hypertables enforced in CI). Live OANDA practice connectivity remains unverified without operator credentials. Remaining caveats are tracked in `REMAINING_ISSUES.md` and are not claimed as complete.
 
 Plus a disclaimer block:
 
@@ -836,7 +835,7 @@ The project is complete when ALL of the following are true:
 - [ ] `docker compose up -d --build` brings up TimescaleDB + AuSight AI together.
 - [ ] CI workflow is green on push and PR.
 - [ ] All documentation files exist and contain no `TODO`, `XXX`, `TBD`, placeholder text, or unfilled `[]` markers.
-- [ ] `REMAINING_ISSUES.md` honestly documents remaining gaps (live OANDA practice verification, synthetic smoke weights, static FX rates, mocked local TimescaleDB tests, unvalidated DRL/GA edge) and the resolved items.
+- [ ] `REMAINING_ISSUES.md` honestly documents remaining gaps (live OANDA practice verification pending operator credentials, retrained-but-uncalibrated model weights with unstable walk-forward, DRL/GA validation showing no robust edge, TimescaleDB extension enforced by CI with plain-PostgreSQL fallback verified locally, optional keyless FX cache overlay with static fail-safe defaults) and the resolved items.
 - [ ] README contains the disclaimer block and the synced implementation status block from Section 21.
 - [ ] `FINSIGHT_PARITY.md` lists every FinSight module mirrored, adapted, or newly added.
 - [ ] No real-money execution path exists anywhere in the codebase.

@@ -45,7 +45,9 @@
   "economic_events": {
     "blackout_minutes_before": 30,
     "blackout_minutes_after": 30,
-    "high_impact_sources": ["forex_factory"]
+    "high_impact_sources": ["forex_factory"],
+    "refresh_from_feed": true,
+    "feed_timeout_seconds": 10
   },
   "risk_management": {
     "kelly_fraction": 0.5,
@@ -73,10 +75,9 @@
     "AUD_USD": { "SeasonalityAgent": 1.4, "PairsTradingAgent": { "enabled": true, "pair": "XAU_USD" } }
   },
   "sentiment_providers": {
-    "forex_factory_calendar": { "enabled": true, "priority": 1, "timeout": 15 },
-    "dailyfx_rss": { "enabled": true, "priority": 1, "timeout": 15 },
-    "fxstreet_rss": { "enabled": true, "priority": 2, "timeout": 15 },
-    "investing_rss": { "enabled": true, "priority": 2, "timeout": 15 }
+    "fxstreet_rss": { "enabled": true, "priority": 1, "timeout": 15 },
+    "investing_rss": { "enabled": true, "priority": 2, "timeout": 15 },
+    "marketwatch_rss": { "enabled": true, "priority": 3, "timeout": 15 }
   },
   "news_sentiment_enabled": false,
   "streaming": {
@@ -106,6 +107,8 @@
   "prediction_horizon": 24,
   "initial_capital": 100000.0,
   "account_currency": "USD",
+  "fx_rates_cache_file": "data/fx_rates.json",
+  "fx_rates_cache_max_age_hours": 24,
   "fx_rates_usd_per_unit": {
     "USD": 1.0,
     "EUR": 1.10,

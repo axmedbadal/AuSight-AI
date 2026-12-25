@@ -2,6 +2,28 @@
 
 All notable changes to AuSight AI are documented in this file.
 
+## [Unreleased] - 2026-12-25 (remaining gap-closure pass)
+
+### Added
+- `scripts/refresh_fx_rates.py` + `load_fx_rates_cache()`: optional keyless Yahoo Finance FX rate refresh into an atomic timestamped `data/fx_rates.json` overlay (inversion for JPY/CAD/CHF); `get_currency_converter()` uses the cache only while fresh and fails closed to static `fx_rates_usd_per_unit` defaults.
+- `scripts/verify_oanda_practice.py`: read-only OANDA v20 practice verifier covering candles across `fx_universe` plus the first pricing-stream `PRICE` tick; fails closed without credentials.
+- `scripts/verify_timescaledb.py`: live schema + async write/read roundtrip verifier for all repository tables with `--require-timescale`; never prints the database URL.
+- `scripts/retrain_models.py` + `python main.py train --source {synthetic,yahoo}`: reproducible free-data model retraining with provenance embedded in `xau_usd_lstm_meta.json` and a new `models/meta_labeler_meta.json` sidecar including walk-forward metrics.
+- `scripts/validate_agents.py` + `AGENT_VALIDATION.md`: causal walk-forward validation for `DRLAgent`/`AdaptiveGAAgent` vs SMA, buy-and-hold, and flat-cash baselines; measured results show no robust edge (documented honestly).
+- `tests/test_gap_solutions.py` and expanded `tests/test_timescale_repo.py` coverage for the new scripts, FX cache overlay, OANDA verifier mocks, retraining provenance, agent validation, plain-PostgreSQL fallback, and asyncpg timestamp coercion.
+- CI now installs Playwright Chromium and runs the browser E2E suite as a dedicated step, and runs `verify_timescaledb.py --require-timescale` against the live TimescaleDB service container.
+
+### Fixed
+- Sentiment feeds: replaced dead DailyFX RSS and the non-headline Forex Factory XML sentiment entry with verified keyless `fxstreet_rss`, `investing_rss`, and `marketwatch_rss` providers.
+- Forex Factory XML calendar parser now combines sibling `<date>` and `<time>` tags (with date-only fallback), so real weekly calendar events are parsed instead of discarded.
+- `TradingOrchestrator` now refreshes the shared `EconomicCalendar` from the Forex Factory feed when `economic_events.refresh_from_feed` is enabled and shares that calendar across `FeatureEngineer`, `SignalIntegrityGate`, and `RiskManager`/`CircuitBreakerManager`.
+- `DatabaseManager.init_timescaledb()` now degrades gracefully to plain PostgreSQL tables (skipping `create_hypertable`) when the TimescaleDB extension is unavailable; asyncpg `timestamptz` parameters are coerced to aware UTC `datetime` objects (caught by the new live verifier).
+- `validate_agents.py` annualizes Sharpe by decision periods (`bars_per_year / stride`) rather than raw bars.
+
+### Changed
+- Replaced the shipped synthetic smoke model artifacts with real-data retrained weights from 1,200 Yahoo Finance `XAU_USD` 1h bars; `models/README.md` documents provenance, measured walk-forward instability, and the absence of demonstrated predictive edge.
+- Updated `README.md` implementation status, `REMAINING_ISSUES.md`, `CONFIGURATION.md`, `MODEL_TRAINING.md`, `DATABASE.md`, `INSTALLATION.md`, `RELEASE_NOTES.md`, `PROJECT_OVERVIEW.md`, `AUDIT_REPORT.md`, and `HANDOFF_PLAN.md`.
+
 ## [Unreleased] - 2026-12-24 (runtime wiring verification fixes)
 
 ### Fixed

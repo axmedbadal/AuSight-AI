@@ -15,6 +15,8 @@ AuSight AI reads [config.json](config.json) at startup and applies environment o
 | `AUSIGHT_SECRET_KEY` | Flask `SECRET_KEY` | Session signing key (random 32-byte hex if unset) |
 | `LOG_LEVEL` | `log_level` | Package logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
+Useful free-data maintenance commands: `python scripts/refresh_fx_rates.py` refreshes the optional FX conversion cache; `python scripts/verify_oanda_practice.py` verifies read-only practice candles + stream tick when credentials exist; `python scripts/verify_timescaledb.py --require-timescale` verifies live database persistence; `python scripts/validate_agents.py --source yahoo --symbol XAU_USD` runs causal DRL/GA benchmark comparisons (see `AGENT_VALIDATION.md`).
+
 All other data sources are free and keyless: Yahoo Finance fallback candles, public RSS news feeds, and deterministic synthetic offline bars. No paid or key-based provider variables are supported.
 
 ---
@@ -38,9 +40,10 @@ Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pip
 - `min_confidence` (default `0.5`): floor for the alpha-filter adjusted confidence; a gate-passing signal whose adjusted confidence drops below this value is rejected.
 - `news_sentiment_enabled` (default `false`): when `true`, `TradingOrchestrator` calls `NewsAnalyzer.analyze_symbol()` (free RSS feeds, 15-minute cache) to populate `sentiment_score` for `SentimentAgent`.
 
-### `account_currency`, `fx_rates_usd_per_unit` & `initial_capital`
-- `account_currency` (default `"USD"`): base currency for paper-account equity, commissions, margin, and PnL. Supported codes come from `fx_rates_usd_per_unit`; an unknown or malformed code falls back to `USD`.
-- `fx_rates_usd_per_unit`: static map of one unit of each currency in USD (e.g. `EUR: 1.10`). Used by `CurrencyConverter` in `PaperTradingEngine`, `RiskManager`, and `Backtester`; it is **not** auto-refreshed from a live FX feed, so non-USD operators must maintain it.
+### `account_currency`, `fx_rates_usd_per_unit`, `fx_rates_cache_file` & `initial_capital`
+- `account_currency` (default `"USD"`): base currency for paper-account equity, commissions, margin, and PnL. Supported codes come from the FX rates map; an unknown or malformed code falls back to `USD`.
+- `fx_rates_usd_per_unit`: static map of one unit of each currency in USD (e.g. `EUR: 1.10`) and the deterministic offline fail-safe used by `CurrencyConverter` in `PaperTradingEngine`, `RiskManager`, and `Backtester`.
+- `fx_rates_cache_file` (default `"data/fx_rates.json"`): optional keyless overlay written by `python scripts/refresh_fx_rates.py` (Yahoo Finance public chart endpoint, with JPY/CAD/CHF inverted). The cache is applied only if valid and newer than `fx_rates_cache_max_age_hours` (default `24`); missing, stale, or malformed files are ignored and static defaults remain in effect. The cache file is gitignored.
 - `initial_capital` (default `100000.0`): starting paper equity expressed in `account_currency`.
 
 ### `streaming`
@@ -50,6 +53,7 @@ Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pip
 ### `sessions` & `economic_events`
 - UTC session bounds: Asian (`00:00-09:00`), London (`08:00-17:00`), NY (`13:00-22:00`), Overlap (`13:00-17:00`), Friday close (`21:00`), Sunday open (`22:00`).
 - `blackout_minutes_before` / `blackout_minutes_after`: `30` minutes around high-impact releases.
+- `refresh_from_feed` (default `true` in `config.json`, disabled by the test fixture): when true, `TradingOrchestrator` refreshes one shared `EconomicCalendar` from the free Forex Factory weekly XML at startup (bounded by `feed_timeout_seconds`, default `10`) and shares it across features, integrity gate, and risk circuit breakers. Feed failures/rate-limits fail closed to the builtin high-impact schedule. Tests opt out for deterministic offline runs.
 
 ### `risk_management` & `circuit_breakers`
 - `kelly_fraction`: `0.5`, `max_risk_per_trade_pct`: `0.02`, `leverage_cap`: `30`
@@ -62,6 +66,6 @@ Defines `pip_size`, `pip_value_usd_per_lot`, `lot_size`, and `default_spread_pip
 - `ProbationManager` scales supporting agents to 0.5x position size after their first closed trade and graduates them after 20 closing trades at >= 50% win rate (visible in `/api/agents` and the dashboard Agents view).
 
 ### `sentiment_providers`, `macro_indicators`, `win_definition`, `meta_labeler`
-- Free RSS providers (`forex_factory_calendar`, `dailyfx_rss`, `fxstreet_rss`, `investing_rss`); all are keyless.
+- Free keyless RSS providers (`fxstreet_rss` priority 1, `investing_rss` priority 2, `marketwatch_rss` priority 3); all are keyless. The Forex Factory weekly XML is consumed separately by `EconomicCalendar` rather than the headline scraper.
 - Macro tickers: `DX-Y.NYB`, `^TNX`, `^VIX`, `^GSPC`.
-- `meta_labeler.walk_forward_rounds`: `30`. Train/save with `python main.py train --model-type meta`; the model is written to `<models_dir>/meta_labeler.json` and auto-loaded by `MetaLabeler` at startup.
+- `meta_labeler.walk_forward_rounds`: `30`. Train/save with `python main.py train --model-type meta --source yahoo` (or `--source synthetic` for smoke checks); the model is written to `<models_dir>/meta_labeler.json`, provenance/walk-forward metrics to `models/meta_labeler_meta.json`, and auto-loaded by `MetaLabeler` at startup. `python scripts/retrain_models.py --model both --source yahoo` retrains both the meta-labeler and LSTM. See `MODEL_TRAINING.md` and `models/README.md`.

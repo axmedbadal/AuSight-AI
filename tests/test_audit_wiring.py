@@ -228,7 +228,7 @@ def test_sentiment_rss_fetch_uses_configured_timeout(app_config: dict) -> None:
     resp.raise_for_status = MagicMock()
     session.get.return_value = resp
     mgr = SentimentProviderManager(app_config, session=session)
-    assert mgr.fetch_rss("dailyfx_rss") == []
+    assert mgr.fetch_rss("fxstreet_rss") == []
     _, kwargs = session.get.call_args
     assert kwargs["timeout"] == 15.0
 

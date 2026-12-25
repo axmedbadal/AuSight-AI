@@ -260,12 +260,12 @@ def test_shipped_smoke_model_artifacts_load(app_config: dict) -> None:
 
 # ------------------------------------------------------------------ feed schema-drift hardening
 def test_calendar_parses_forex_factory_xml_with_drift_and_dedupe(monkeypatch: pytest.MonkeyPatch) -> None:
-    xml = b"""<?xml version="1.0"?><weeklyevents>
-      <event><title>Non-Farm Employment Change</title><country>USD</country><date>12-22-2026 8:30am</date><impact>High</impact><forecast>150K</forecast><previous>120K</previous></event>
+    xml = b"""<?xml version="1.0" encoding="windows-1252"?><weeklyevents>
+      <event><title>Non-Farm Employment Change</title><country>USD</country><date>12-22-2026</date><time>8:30am</time><impact>High</impact><forecast>150K</forecast><previous>120K</previous></event>
       <event><event_title>CPI m/m</event_title><currency_code>EUR</currency_code><event_date>2026-12-23T10:00:00+00:00</event_date><importance>3</importance></event>
-      <event><title>Low impact</title><country>USD</country><date>12-22-2026 8:30am</date><impact>Low</impact></event>
+      <event><title>Low impact</title><country>USD</country><date>12-22-2026</date><time>8:30am</time><impact>Low</impact></event>
       <event><title>Missing date</title><country>USD</country><impact>High</impact></event>
-      <event><title>Non-Farm Employment Change</title><country>USD</country><date>12-22-2026 8:30am</date><impact>High</impact></event>
+      <event><title>Non-Farm Employment Change</title><country>USD</country><date>12-22-2026</date><time>8:30am</time><impact>High</impact></event>
     </weeklyevents>"""
 
     class _Resp:
@@ -314,6 +314,25 @@ def test_calendar_handles_garbage_and_rss_style_feed(monkeypatch: pytest.MonkeyP
     assert cal.refresh_from_forex_factory("https://example.invalid/ff.xml") == 1
 
 
+def test_orchestrator_refreshes_shared_calendar_when_enabled(monkeypatch: pytest.MonkeyPatch, app_config: dict) -> None:
+    from trading_orchestrator import TradingOrchestrator
+
+    calls: list[int] = []
+
+    def fake_refresh(self: EconomicCalendar, url: str = "", timeout: int = 10) -> int:
+        calls.append(timeout)
+        return 0
+
+    monkeypatch.setattr(EconomicCalendar, "refresh_from_forex_factory", fake_refresh)
+    cfg = copy.deepcopy(app_config)
+    cfg["economic_events"]["refresh_from_feed"] = True
+    cfg["economic_events"]["feed_timeout_seconds"] = 7
+    orch = TradingOrchestrator(cfg)
+    assert calls == [7]
+    assert orch.gate.calendar is orch.features.calendar
+    assert orch.risk_manager.breakers.calendar is orch.features.calendar
+
+
 def test_sentiment_rss_schema_drift_tolerated(app_config: dict) -> None:
     rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>
       <item><title>  Gold &amp; dollar outlook </title><description>&lt;p&gt;Fed decision preview&lt;/p&gt;</description><pubDate>Mon, 22 Jun 2026 12:00:00 GMT</pubDate><link>https://example.invalid/a</link></item>
@@ -327,7 +346,7 @@ def test_sentiment_rss_schema_drift_tolerated(app_config: dict) -> None:
     resp.raise_for_status = MagicMock()
     session.get.return_value = resp
     mgr = SentimentProviderManager(app_config, session=session)
-    items = mgr.fetch_rss("dailyfx_rss")
+    items = mgr.fetch_rss("fxstreet_rss")
     assert [i.title for i in items] == ["Gold & dollar outlook", "EURUSD drifts"]
     assert items[0].summary == "Fed decision preview"
     assert items[0].published_utc == datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc)

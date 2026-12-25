@@ -23,6 +23,7 @@ _TIMESTAMP_FORMATS = (
     "%m-%d-%Y %I:%M%p",
     "%m-%d-%Y %I:%M %p",
     "%m-%d-%Y %H:%M",
+    "%m-%d-%Y",
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
     "%Y-%m-%dT%H:%M:%S",
@@ -162,6 +163,17 @@ def _parse_ff_xml_events(content: bytes | str) -> list[EconomicEvent]:
                 record[_local_name(child.tag)] = text
         if not record:
             continue
+        # Real Forex Factory XML splits date (``12-22-2026``) and time (``8:30am``)
+        # into sibling tags. Combine them before timestamp parsing while keeping
+        # date-only rows usable (e.g. ``time`` = ``All Day``/``Tentative``).
+        date_text = record.get("date")
+        time_text = record.get("time")
+        if date_text and time_text:
+            combined = f"{date_text} {time_text}"
+            if _parse_feed_timestamp(combined) is not None:
+                record["date"] = combined
+            elif _parse_feed_timestamp(date_text) is not None:
+                record["date"] = date_text
         ev = _normalize_ff_entry(record)
         if ev is not None:
             events.append(ev)
