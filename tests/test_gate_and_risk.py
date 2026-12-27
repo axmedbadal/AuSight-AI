@@ -94,6 +94,62 @@ def test_gate_rejects_low_volume(app_config: dict, sample_ohlcv: pd.DataFrame) -
     assert "volume" in res.checks_failed
 
 
+# New tests for feed-aware gate behavior
+
+def test_gate_skips_volume_on_constant_volume(app_config: dict, sample_ohlcv: pd.DataFrame) -> None:
+    """Gate should skip volume check on constant-volume (synthetic Yahoo) frames."""
+    gate = SignalIntegrityGate(app_config)
+    gate.calendar.clear_events()
+    sig, df, ctx = _passing_inputs(sample_ohlcv)
+    # Set all volume values to the same constant (Yahoo padding behavior)
+    df["volume"] = [100.0] * len(df)
+    res = gate.evaluate(sig, df, ctx)
+    # Should NOT have "volume" in failed_checks
+    assert "volume" not in res.checks_failed
+    # Should record it as skipped
+    assert "volume (skipped: synthetic volume feed)" in res.skipped_checks
+    # Should still be passed (or at least not failed due to volume)
+    assert res.passed is True
+
+
+def test_gate_fails_volume_on_real_below_threshold(app_config: dict, sample_ohlcv: pd.DataFrame) -> None:
+    """Gate should still FAIL volume check on real-volume frames below 2.0x."""
+    gate = SignalIntegrityGate(app_config)
+    gate.calendar.clear_events()
+    sig, df, ctx = _passing_inputs(sample_ohlcv)
+    # Set volume to 1.0 which is below 2.0x average (avg will be ~3.0 with the boost in _passing_inputs)
+    df.iloc[-1, df.columns.get_loc("volume")] = 1.0
+    res = gate.evaluate(sig, df, ctx)
+    assert res.passed is False
+    assert "volume" in res.checks_failed
+
+
+def test_freshness_passes_for_10min_old_15m_bar(app_config: dict, sample_ohlcv: pd.DataFrame) -> None:
+    """Freshness should pass for a 15m bar that is ~10 minutes old."""
+    gate = SignalIntegrityGate(app_config)
+    gate.calendar.clear_events()
+    sig, df, ctx = _passing_inputs(sample_ohlcv, now_utc=datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc))
+    # Set data_age_seconds to ~600 seconds (10 minutes) for 15m timeframe
+    # 15m -> max_stale_sec = max(60, 2*900) = 1800s, so 600s should pass
+    ctx["data_age_seconds"] = 600.0
+    res = gate.evaluate(sig, df, ctx)
+    assert "freshness" in res.checks_passed
+    assert res.passed is True
+
+
+def test_freshness_fails_for_2hr_old_15m_bar(app_config: dict, sample_ohlcv: pd.DataFrame) -> None:
+    """Freshness should FAIL for a 15m bar that is ~2 hours old."""
+    gate = SignalIntegrityGate(app_config)
+    gate.calendar.clear_events()
+    sig, df, ctx = _passing_inputs(sample_ohlcv, now_utc=datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc))
+    # Set data_age_seconds to ~7200 seconds (2 hours) for 15m timeframe
+    # max_stale_sec = max(60, 2*900) = 1800s, so 7200s should fail
+    ctx["data_age_seconds"] = 7200.0
+    res = gate.evaluate(sig, df, ctx)
+    assert "freshness" in res.checks_failed
+    assert res.passed is False
+
+
 @pytest.mark.parametrize("regime,threshold", list(CONFIDENCE_THRESHOLDS_BY_REGIME.items()))
 def test_gate_confidence_calibration_thresholds(
     regime: str,

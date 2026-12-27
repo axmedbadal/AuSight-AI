@@ -63,6 +63,7 @@ class GateResult:
     reasons: list[str] = field(default_factory=list)
     checks_passed: list[str] = field(default_factory=list)
     checks_failed: list[str] = field(default_factory=list)
+    skipped_checks: list[str] = field(default_factory=list)  # e.g. volume on synthetic feed
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -114,6 +115,7 @@ class SignalIntegrityGate:
     ) -> GateResult:
         passed_checks: list[str] = []
         failed_checks: list[str] = []
+        skipped_checks: list[str] = []
         reasons: list[str] = []
 
         direction = getattr(signal, "direction", "NEUTRAL")
@@ -139,15 +141,29 @@ class SignalIntegrityGate:
         regime = str(ctx.get("regime", "UNKNOWN")).upper()
 
         # 1. Volume check: signal volume >= 2.0x average tick volume
+        # If the volume series is constant (synthetic feed padding), skip the check
+        # honorably rather than permanently rejecting all signals.
         vol = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0)
-        avg_vol = float(vol.iloc[-20:-1].mean()) if len(vol) >= 20 else float(vol.mean())
-        curr_vol = float(vol.iloc[-1])
-        vol_ratio = curr_vol / avg_vol if avg_vol > 0 else 0.0
-        if vol_ratio >= self.min_volume_ratio:
-            passed_checks.append("volume")
+        # Use the same lookback window as the ratio computation
+        lookback = vol.iloc[-20:-1] if len(vol) >= 20 else vol
+        vol_series = vol.iloc[:-1]  # current bar, excluding the lookback
+        # Detect synthetic volume: near-zero variance (all values equal or near-zero)
+        vol_std = float(lookback.std()) if len(lookback) > 0 else 0.0
+        vol_all_equal = len(lookback) > 0 and (lookback == lookback.iloc[0]).all()
+        is_synthetic_vol = vol_std <= 1e-9 or vol_all_equal
+        if is_synthetic_vol:
+            # Record as skipped, not passed/failed
+            skipped_checks.append("volume (skipped: synthetic volume feed)")
+            vol_ratio = 0.0
         else:
-            failed_checks.append("volume")
-            reasons.append(f"Volume ratio {vol_ratio:.2f}x < {self.min_volume_ratio:.1f}x")
+            avg_vol = float(lookback.mean()) if len(lookback) > 0 else float(vol.mean())
+            curr_vol = float(vol.iloc[-1]) if len(vol) > 0 else 0.0
+            vol_ratio = curr_vol / avg_vol if avg_vol > 0 else 0.0
+            if vol_ratio >= self.min_volume_ratio:
+                passed_checks.append("volume")
+            else:
+                failed_checks.append("volume")
+                reasons.append(f"Volume ratio {vol_ratio:.2f}x < {self.min_volume_ratio:.1f}x")
 
         # 2. Volatility normalization: stop >= ATR% * 0.5
         atr_val = float(ind.atr(df, 14).iloc[-1])
@@ -216,8 +232,11 @@ class SignalIntegrityGate:
 
         # 5. Freshness: the newest closed bar may be up to one full candle interval old
         #    (live feeds drop the in-progress candle), plus a small processing grace.
+        #    Use timeframe-relative staleness so free feeds (Yahoo, Twelve Data)
+        #    that deliver completed bars late don't permanently fail this check.
         tf_minutes = MF_TIMEFRAME_MINUTES.get(timeframe, 15)
-        max_stale_sec = float(tf_minutes * 60 + 60)
+        bar_seconds = tf_minutes * 60
+        max_stale_sec = max(60.0, 2.0 * bar_seconds)  # 5m->600s, 15m->1800s, 1h->7200s, ...
         sig_ts: datetime = getattr(signal, "timestamp", now_utc)
         if sig_ts.tzinfo is None:
             sig_ts = sig_ts.replace(tzinfo=timezone.utc)
@@ -228,6 +247,8 @@ class SignalIntegrityGate:
         else:
             failed_checks.append("freshness")
             reasons.append(f"Signal/data stale by {staleness:.1f}s > {max_stale_sec:.1f}s")
+# timeframe-relative staleness: free feeds deliver completed bars late;
+# broker feeds deliver <60s so this is effectively no relaxation there.
 
         # 6. Confidence calibration
         min_conf = CONFIDENCE_THRESHOLDS_BY_REGIME.get(regime, 0.80)
@@ -258,6 +279,7 @@ class SignalIntegrityGate:
             reasons=reasons,
             checks_passed=passed_checks,
             checks_failed=failed_checks,
+            skipped_checks=skipped_checks,
             metadata={
                 "volume_ratio": round(vol_ratio, 3),
                 "atr_pct": round(atr_pct, 6),

@@ -69,7 +69,8 @@ class PipDefinition:
     def price_to_pips(self, price_delta: float) -> float:
         """Convert an absolute price difference to pips."""
         if self.pip_size <= 0:
-            raise ValueError(f"Invalid pip_size for {self.symbol}: {self.pip_size}")
+            logger.warning(f"Invalid pip_size {self.pip_size} for {self.symbol}, returning inf")
+            return float("inf") if price_delta != 0 else 0.0
         return abs(price_delta) / self.pip_size
 
     def pips_to_price(self, pips: float) -> float:

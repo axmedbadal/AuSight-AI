@@ -22,7 +22,7 @@
   "mtf_min_agreement": 2,
   "signal_timeframe": "5m",
   "min_confidence": 0.5,
-  "data_source_priority": ["oanda", "yahoo"],
+  "data_source_priority": ["yahoo", "alpha_vantage"],
   "pip_definitions": {
     "XAU_USD": { "pip_size": 0.1,    "pip_value_usd_per_lot": 10.0, "lot_size": 100,    "default_spread_pips": 2.0 },
     "EUR_USD": { "pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000, "default_spread_pips": 0.8 },
