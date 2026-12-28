@@ -43,6 +43,7 @@ def _mock_oanda_session(df: pd.DataFrame) -> MagicMock:
 @pytest.mark.parametrize("symbol", ["XAU_USD", "EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD"])
 def test_full_pipeline_with_mocked_oanda_feed(symbol: str, app_config: dict) -> None:
     app_config["oanda_api_key"] = "mock-practice-key"
+    app_config["data_source_priority"] = ["oanda"]
     now_dt = datetime(2026, 6, 10, 14, 30, tzinfo=timezone.utc)
     df = DataCollector.generate_synthetic_ohlcv(symbol, "15m", bars=180, seed=21, end_time_utc=now_dt)
     # Force strong uptrend + volume spike on final bar

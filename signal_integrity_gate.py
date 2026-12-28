@@ -146,7 +146,6 @@ class SignalIntegrityGate:
         vol = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0)
         # Use the same lookback window as the ratio computation
         lookback = vol.iloc[-20:-1] if len(vol) >= 20 else vol
-        vol_series = vol.iloc[:-1]  # current bar, excluding the lookback
         # Detect synthetic volume: near-zero variance (all values equal or near-zero)
         vol_std = float(lookback.std()) if len(lookback) > 0 else 0.0
         vol_all_equal = len(lookback) > 0 and (lookback == lookback.iloc[0]).all()

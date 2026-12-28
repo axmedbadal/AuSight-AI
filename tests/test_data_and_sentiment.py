@@ -54,8 +54,9 @@ def test_data_collector_oanda_429_fails_over_to_yahoo(app_config: dict, monkeypa
 
 def test_data_collector_defaults_to_free_providers_only(app_config: dict) -> None:
     collector = DataCollector(app_config)
-    assert collector.priority == ["oanda", "yahoo"]
-    assert set(collector.priority) <= {"oanda", "yahoo"}
+    assert collector.priority == ["yahoo", "alpha_vantage"]
+    assert set(collector.priority) <= {"yahoo", "alpha_vantage"}
+    assert "oanda" not in collector.priority
 
 
 def test_data_collector_yahoo_chart_endpoint_parses_without_key(app_config: dict) -> None:
@@ -96,6 +97,7 @@ def test_data_collector_yahoo_chart_endpoint_parses_without_key(app_config: dict
 
 def test_data_collector_oanda_success_parses_bid_ask_spread(app_config: dict) -> None:
     app_config["oanda_api_key"] = "valid-key"
+    app_config["data_source_priority"] = ["oanda"]
     session = MagicMock()
     resp = MagicMock(status_code=200)
     resp.raise_for_status = MagicMock()

@@ -52,3 +52,15 @@ Thumbs.db
 *.db
 *.db-wal
 *.db-shm
+
+# Diagnostic logs and scratch test/lint output (keep requirements*.txt)
+*.log
+/full_output.txt
+/pipeline.txt
+/pipeline_output.txt
+/ruff_output.txt
+/test_output*.txt
+/test_summary.txt
+/run_output*.txt
+/pytest_nonsmoke.txt
+/gate_test*.txt

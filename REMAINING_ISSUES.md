@@ -31,6 +31,7 @@ In accordance with AuSight AI's transparency policy, known gaps and stubs are tr
 - **Database resilience and live verifier**: `init_timescaledb()` degrades to plain PostgreSQL tables when the TimescaleDB extension/privilege is unavailable; asyncpg timestamp parameters are coerced to aware UTC `datetime`; `scripts/verify_timescaledb.py` verifies schema + write/read roundtrips for signals, forensics, paper trades, agent performance, and macro cache with `--require-timescale`. Live plain-PG roundtrip verified locally; CI now runs the verifier against a live TimescaleDB service (open item #4).
 - **Browser E2E in CI**: CI now installs Playwright Chromium and runs `tests/test_browser_e2e.py` as a dedicated job step instead of silently skipping.
 - **Tests**: `tests/test_gap_solutions.py` and expanded `tests/test_timescale_repo.py` cover the new scripts/cache/fallback behavior; full local suite 704 tests passing (700 non-smoke/non-browser + 1 browser E2E + 3 smoke).
+- **Data feed policy (Option B)**: Yahoo Finance is the keyless primary feed; `XAU_USD` maps to `GC=F` with real futures volume (volume gate active), while FX pairs return synthetic constant volume so the integrity gate honorably skips volume for them and applies the remaining 7 checks. No external FX-volume feed is wired.
 
 ## Resolved in the 2026-12-24 Runtime Verification Pass
 

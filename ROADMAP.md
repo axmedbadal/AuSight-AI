@@ -3,7 +3,7 @@
 ## Verified & Implemented (v1.0.0)
 
 - 5-instrument FX & Gold universe (`XAU_USD`, `EUR_USD`, `GBP_USD`, `USD_JPY`, `AUD_USD`) with pip-aware accounting.
-- Free/keyless multi-source failover `DataCollector` (optional OANDA practice -> Yahoo Finance, with synthetic offline fallback) + fail-safe `FeedHealthMonitor`.
+- Free/keyless multi-source failover `DataCollector` (Yahoo Finance primary; optional OANDA practice; synthetic offline fallback) + fail-safe `FeedHealthMonitor`. `XAU_USD` uses real `GC=F` futures volume (volume gate active); FX pairs use synthetic constant volume, so the gate skips volume for them and enforces the other 7 checks.
 - 24/5 `SessionClock` (Asian/London/NY/Overlap, Friday close, Sunday open) and `EconomicCalendar` (NFP/CPI/FOMC/ECB/BoE/BoJ + Forex Factory weekly XML with fail-closed builtin fallback).
 - 70+ causal indicators (`FeatureEngineer`) + 4-state Gaussian HMM (`RegimeDetector`).
 - 15-agent `CouncilOrchestrator` across 4 committees with hierarchical consensus, diversity tracking, and auto-disable.
