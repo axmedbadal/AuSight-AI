@@ -77,7 +77,12 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
 
     @app.get("/dashboard")
     def dashboard() -> str:
-        return render_template("dashboard.html", universe=app_cfg.get("fx_universe", []))
+        return render_template(
+            "dashboard.html",
+            universe=app_cfg.get("fx_universe", []),
+            timeframes=app_cfg.get("timeframes", ["5m", "15m", "1h", "4h", "1d"]),
+            default_timeframe=app_cfg.get("default_timeframe", "15m"),
+        )
 
     @app.get("/api/health")
     def api_health() -> Any:
@@ -128,6 +133,25 @@ def create_app(config: dict[str, Any] | None = None) -> tuple[Flask, SocketIO]:
                     if orchestrator.last_retraining_status is not None
                     else None
                 ),
+            }
+        )
+
+    @app.get("/api/candles/<symbol>")
+    def api_candles(symbol: str) -> Any:
+        norm = normalize_symbol(symbol)
+        tf = str(request.args.get("timeframe", app_cfg.get("default_timeframe", "15m")))
+        try:
+            limit = int(request.args.get("limit", 120))
+        except (TypeError, ValueError):
+            limit = 120
+        limit = max(1, min(limit, 500))
+        candles = db.get_candles(norm, tf, limit=limit)
+        return jsonify(
+            {
+                "symbol": norm,
+                "timeframe": tf,
+                "count": len(candles),
+                "candles": candles,
             }
         )
 

@@ -585,6 +585,34 @@ class DatabaseManager:
         finally:
             await conn.close()
 
+    async def async_get_candles(
+        self, symbol: str, timeframe: str, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        conn = await self._pg_connection()
+        try:
+            rows = await conn.fetch(
+                """
+                SELECT symbol, timeframe, timestamp, open, high, low, close, volume, source
+                FROM candles
+                WHERE symbol = $1 AND timeframe = $2
+                ORDER BY timestamp DESC
+                LIMIT $3
+                """,
+                symbol,
+                timeframe,
+                int(limit),
+            )
+        finally:
+            await conn.close()
+        out: list[dict[str, Any]] = []
+        for row in reversed(rows):
+            item = dict(row)
+            item["timestamp"] = self._iso(item.get("timestamp"))
+            for field in ("open", "high", "low", "close", "volume"):
+                item[field] = float(item[field]) if item.get(field) is not None else 0.0
+            out.append(item)
+        return out
+
     async def async_get_recent_signals(self, limit: int = 50) -> list[dict[str, Any]]:
         conn = await self._pg_connection()
         try:
@@ -868,6 +896,37 @@ class DatabaseManager:
                     str(perf.get("disabled_reason", "")),
                 ),
             )
+
+    def get_candles(self, symbol: str, timeframe: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Return stored OHLCV candles in ascending timestamp order."""
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_get_candles(symbol, timeframe, limit))
+            except Exception as exc:
+                self._demote_from_timescale("get_candles", exc)
+        return self._sqlite_get_candles(symbol, timeframe, limit)
+
+    def _sqlite_get_candles(
+        self, symbol: str, timeframe: str, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        with self._sqlite_tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT symbol, timeframe, timestamp, open, high, low, close, volume, source
+                FROM candles
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (symbol, timeframe, int(limit)),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in reversed(rows):
+            item = dict(row)
+            for field in ("open", "high", "low", "close", "volume"):
+                item[field] = float(item[field]) if item.get(field) is not None else 0.0
+            out.append(item)
+        return out
 
     def get_recent_signals(self, limit: int = 50) -> list[dict[str, Any]]:
         if self._use_timescale():

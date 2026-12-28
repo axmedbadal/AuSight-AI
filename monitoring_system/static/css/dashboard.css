@@ -69,3 +69,36 @@ select, button {
   padding: 12px; font-size: 12px; overflow-x: auto; white-space: pre-wrap;
 }
 .checklist li { margin-bottom: 8px; }
+.chart-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.chart-header h2 { margin-bottom: 4px; }
+.chart-controls { display: flex; align-items: center; gap: 8px; }
+.chart-label { color: var(--muted); font-size: 12px; }
+.chart-muted { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 6px; }
+.chart-box {
+  background: #090d12; border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px; margin-top: 12px; min-height: 220px;
+}
+.chart-box svg { display: block; width: 100%; height: auto; min-height: 220px; }
+.chart-empty {
+  color: var(--muted); font-size: 13px; min-height: 204px;
+  display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px;
+}
+.chart-legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; color: var(--muted); font-size: 12px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.legend-swatch.up { background: var(--green); }
+.legend-swatch.down { background: var(--red); }
+.legend-swatch.ma { background: var(--gold); }
+.legend-swatch.source { background: #58a6ff; }
+.chart-grid { stroke: #1d2835; stroke-width: 1; }
+.chart-axis-label { fill: var(--muted); font-size: 11px; }
+.chart-wick-up { stroke: var(--green); stroke-width: 1; }
+.chart-wick-down { stroke: var(--red); stroke-width: 1; }
+.chart-body-up { fill: var(--green); stroke: var(--green); }
+.chart-body-down { fill: var(--red); stroke: var(--red); }
+.chart-ma { fill: none; stroke: var(--gold); stroke-width: 1.5; }
+.chart-last { stroke: #58a6ff; stroke-width: 1; stroke-dasharray: 4 3; }
+.chart-last-label { fill: #58a6ff; font-size: 11px; }
+.chart-zero { stroke: #3a4a5e; stroke-width: 1; stroke-dasharray: 4 3; }
+.chart-equity-line { fill: none; stroke: var(--gold); stroke-width: 2; }
+.chart-equity-area { fill: rgba(240, 185, 11, 0.12); stroke: none; }

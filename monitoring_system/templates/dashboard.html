@@ -43,6 +43,31 @@
         <div class="kpi"><span class="label">DXY / VIX / US10Y</span><strong id="kpi-macro">--</strong></div>
         <div class="kpi"><span class="label">Active Session</span><strong id="kpi-session">--</strong></div>
       </div>
+      <div class="panel chart-panel">
+        <div class="chart-header">
+          <div>
+            <h2>Market Price <span id="chart-symbol-label" class="chart-muted"></span></h2>
+            <div id="chart-meta" class="chart-muted">Loading stored candles...</div>
+          </div>
+          <div class="chart-controls">
+            <label class="chart-label" for="chart-timeframe">Timeframe</label>
+            <select id="chart-timeframe">
+              {% for tf in timeframes %}
+              <option value="{{ tf }}" {% if tf == default_timeframe %}selected{% endif %}>{{ tf }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div id="price-chart" class="chart-box">
+          <div class="chart-empty">Loading chart...</div>
+        </div>
+        <div class="chart-legend">
+          <span class="legend-item"><i class="legend-swatch up"></i>Bullish</span>
+          <span class="legend-item"><i class="legend-swatch down"></i>Bearish</span>
+          <span class="legend-item"><i class="legend-swatch ma"></i>MA20</span>
+          <span class="legend-item"><i class="legend-swatch source"></i>Stored OHLCV (read-only)</span>
+        </div>
+      </div>
       <div class="panel">
         <h2>Recent Council Signals</h2>
         <table class="data-table">
@@ -53,6 +78,17 @@
     </section>
 
     <section id="view-trading" class="view">
+      <div class="panel chart-panel">
+        <div class="chart-header">
+          <div>
+            <h2>Cumulative Realized PnL</h2>
+            <div id="equity-meta" class="chart-muted">Loading paper trade history...</div>
+          </div>
+        </div>
+        <div id="equity-chart" class="chart-box">
+          <div class="chart-empty">Loading chart...</div>
+        </div>
+      </div>
       <div class="panel">
         <h2>Simulated Paper Positions &amp; Trade History</h2>
         <table class="data-table">
