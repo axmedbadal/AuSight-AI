@@ -157,7 +157,26 @@ class DatabaseManager:
     def _init_sqlite(self) -> None:
         with closing(self._connect_sqlite()) as conn:
             conn.executescript(SQLITE_SCHEMA)
+            self._migrate_sqlite_candles(conn)
             conn.commit()
+
+    @staticmethod
+    def _migrate_sqlite_candles(conn: sqlite3.Connection) -> None:
+        """Check-then-add missing candle columns for SQLite files created by older builds."""
+        existing = {str(row[1]) for row in conn.execute("PRAGMA table_info(candles)").fetchall()}
+        if not existing:
+            return
+        additions = {
+            "open": "REAL DEFAULT 0.0",
+            "high": "REAL DEFAULT 0.0",
+            "low": "REAL DEFAULT 0.0",
+            "close": "REAL DEFAULT 0.0",
+            "volume": "REAL DEFAULT 0.0",
+            "source": "TEXT DEFAULT 'unknown'",
+        }
+        for column, decl in additions.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE candles ADD COLUMN {column} {decl}")
 
     # ------------------------------------------------------------------ TimescaleDB schema
     async def init_timescaledb(self) -> None:
@@ -328,6 +347,82 @@ class DatabaseManager:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
+
+    @staticmethod
+    def _normalize_candle_ts(value: Any) -> datetime:
+        if isinstance(value, datetime):
+            dt = value
+        elif hasattr(value, "to_pydatetime"):
+            dt = value.to_pydatetime()
+        elif isinstance(value, str):
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        else:
+            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    @classmethod
+    def _candle_records(
+        cls,
+        symbol: str,
+        timeframe: str,
+        df: Any,
+        source: str,
+        *,
+        for_pg: bool,
+    ) -> list[tuple[Any, ...]]:
+        if df is None or len(df) == 0:
+            return []
+        required = ["timestamp", "open", "high", "low", "close", "volume"]
+        missing = [col for col in required if col not in df.columns]
+        if missing:
+            raise ValueError(f"Candle frame missing required columns: {missing}")
+        src = str(source or "unknown")
+        rows: list[tuple[Any, ...]] = []
+        for ts_val, o, h, low, c, vol in df[required].itertuples(index=False, name=None):
+            dt = cls._normalize_candle_ts(ts_val)
+            ts: Any = dt if for_pg else dt.isoformat()
+            rows.append((symbol, timeframe, ts, float(o), float(h), float(low), float(c), float(vol), src))
+        return rows
+
+    async def async_save_candles(self, symbol: str, timeframe: str, df: Any, source: str = "unknown") -> int:
+        """Upsert OHLCV candles for ``symbol``/``timeframe`` keyed by timestamp."""
+        rows = self._candle_records(symbol, timeframe, df, source, for_pg=True)
+        if not rows:
+            return 0
+        conn = await self._pg_connection()
+        try:
+            await conn.executemany(
+                """
+                INSERT INTO candles (
+                    symbol, timeframe, timestamp, open, high, low, close, volume, source
+                ) VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7, $8, $9)
+                ON CONFLICT (symbol, timeframe, timestamp) DO UPDATE SET
+                    open = EXCLUDED.open,
+                    high = EXCLUDED.high,
+                    low = EXCLUDED.low,
+                    close = EXCLUDED.close,
+                    volume = EXCLUDED.volume,
+                    source = EXCLUDED.source
+                """,
+                rows,
+            )
+        finally:
+            await conn.close()
+        return len(rows)
+
+    async def async_count_candles(self, symbol: str, timeframe: str) -> int:
+        conn = await self._pg_connection()
+        try:
+            row = await conn.fetchrow(
+                "SELECT COUNT(*) AS n FROM candles WHERE symbol = $1 AND timeframe = $2",
+                symbol,
+                timeframe,
+            )
+        finally:
+            await conn.close()
+        return int(row["n"]) if row and row["n"] is not None else 0
 
     async def async_save_signal(self, record: dict[str, Any]) -> int:
         ts = self._as_utc_datetime(record.get("timestamp")) or datetime.now(timezone.utc)
@@ -580,6 +675,51 @@ class DatabaseManager:
         return self.backend == "timescaledb" and bool(self.database_url)
 
     # ------------------------------------------------------------------ sync public API
+    def save_candles(self, symbol: str, timeframe: str, df: Any, source: str = "unknown") -> int:
+        """Insert or update OHLCV candles keyed on (symbol, timeframe, timestamp)."""
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_save_candles(symbol, timeframe, df, source))
+            except Exception as exc:
+                self._demote_from_timescale("save_candles", exc)
+        return self._sqlite_save_candles(symbol, timeframe, df, source)
+
+    def _sqlite_save_candles(self, symbol: str, timeframe: str, df: Any, source: str = "unknown") -> int:
+        rows = self._candle_records(symbol, timeframe, df, source, for_pg=False)
+        if not rows:
+            return 0
+        with self._sqlite_tx() as conn:
+            conn.executemany(
+                """
+                INSERT INTO candles (
+                    symbol, timeframe, timestamp, open, high, low, close, volume, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (symbol, timeframe, timestamp) DO UPDATE SET
+                    open = excluded.open,
+                    high = excluded.high,
+                    low = excluded.low,
+                    close = excluded.close,
+                    volume = excluded.volume,
+                    source = excluded.source
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def count_candles(self, symbol: str, timeframe: str) -> int:
+        """Return the number of stored candle rows for a symbol/timeframe."""
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_count_candles(symbol, timeframe))
+            except Exception as exc:
+                self._demote_from_timescale("count_candles", exc)
+        with self._sqlite_tx() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM candles WHERE symbol = ? AND timeframe = ?",
+                (symbol, timeframe),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
     def save_signal(self, record: dict[str, Any]) -> int:
         """Persist signal decision (accept or reject) with full audit reasons."""
         if self._use_timescale():

@@ -90,6 +90,38 @@ make test-smoke  # CLI and dashboard API smoke tests
 
 ---
 
+## Soak operation
+
+Run the long-running paper-only soak in its own terminal (it does not overload `main.py`):
+
+```bash
+# Windows (PowerShell) - from the repository root, with the venv active
+python scripts/run_soak.py --interval-min 15 --db data/monitoring.db
+```
+
+The runner prints a startup banner (interval, universe, DB path, Python version, PID), skips cycles while the 24/5 FX/gold market is closed (`market closed, skipping`), fetches real bars with fail-closed data (`allow_synthetic_fallback=False`), logs feed failures to forensics and keeps going, and persists candles into SQLite by default (TimescaleDB via `database.backend` still works). Synthetic bars are never persisted into `candles`. Press `Ctrl+C` once to finish the current cycle and exit cleanly; restart the same command to resume from database state. Useful flags:
+
+```bash
+python scripts/run_soak.py --interval-min 15 --config config.json --db data/soak.db
+python scripts/run_soak.py --dry-run --max-cycles 3              # plan only, no fetches/writes
+python scripts/run_soak.py --interval-min 1 --max-cycles 3       # finite smoke run (1-4 min allowed only with finite max-cycles)
+```
+
+Unbounded runs require `--interval-min` in the 5-60 range (default 15). On Windows, schedule the runner with **Task Scheduler** (Program: `python`, Arguments: `scripts/run_soak.py --interval-min 15`, Start in: repository root) or keep it in a terminal.
+
+Read the read-only daily health report at any time (zero DB writes):
+
+```bash
+python scripts/soak_report.py --db data/monitoring.db
+python scripts/soak_report.py --db data/monitoring.db --weekly
+```
+
+The report prints coverage per symbol/timeframe (count, oldest/newest, staleness in bars, source mix), signal gate pass/reject rates with top rejection reasons and confidence stats, paper-trade P&L/win-rate/max-drawdown, system health (DB size, candle-write errors, feed/collection events, last 5 forensics events), and writes a markdown copy to `output/soak_report_YYYYMMDD.md`. Use `--weekly` for the 7-day completeness matrix (market-hours-aware via `SessionClock`), anomaly list (coverage <80%, pairs stale by >2 bars, market days with zero signals, synthetic rows in `candles`) and a one-line `SOAK HEALTHY` / `SOAK DEGRADED` verdict.
+
+Healthy reference bands: gate pass rate **5-20%**, win rate **45-55%** once enough trades exist, profit factor **1.0-1.5**. P2 retraining is triggered when the soak has both **>= 2 weeks of candles** and **>= 30 accepted paper trades**, or when **4 weeks** have elapsed regardless.
+
+---
+
 ## Contributing & Implementation Status
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

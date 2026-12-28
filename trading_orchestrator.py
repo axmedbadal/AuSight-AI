@@ -124,6 +124,31 @@ class TradingOrchestrator:
                     source = "synthetic"
                     spread_bps = 1.0
 
+        # Persist real live candles only (never synthetic/override bars); failure must not break the cycle.
+        if source not in {"override", "synthetic"}:
+            try:
+                saved = self.db.save_candles(norm, timeframe, raw_df, source)
+                logger.debug("Persisted %d candles for %s (%s) from %s", saved, norm, timeframe, source)
+            except Exception as exc:
+                logger.warning("Candle persistence failed for %s (%s): %s", norm, timeframe, exc)
+                try:
+                    self.db.log_forensics(
+                        symbol=norm,
+                        stage="candle_persistence",
+                        decision="ERROR",
+                        reasons=[f"Candle persistence failed: {exc}"],
+                        details={
+                            "timeframe": timeframe,
+                            "source": source,
+                            "error_type": type(exc).__name__,
+                        },
+                        timestamp=now_utc.isoformat(),
+                    )
+                except Exception as forensic_exc:
+                    logger.warning("Failed to record candle persistence error for %s: %s", norm, forensic_exc)
+        elif source == "synthetic":
+            logger.debug("Skipping candle persistence for %s (%s): synthetic source", norm, timeframe)
+
         # Higher-timeframe confirmation frames for the gate's MTF check (skipped for test overrides)
         if mtf_frames is None and source != "override":
             mtf_frames = self._fetch_mtf_frames(norm, timeframe, synthetic=(source == "synthetic"), now_utc=now_utc)
