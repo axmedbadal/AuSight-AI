@@ -434,6 +434,18 @@ class TradingOrchestrator:
             for agent_name in supporters:
                 self.signal_gen.council.record_agent_win_loss(agent_name, rec.won)
                 self.probation.record_trade(agent_name, rec.won)
+                try:
+                    self.db.record_agent_pnl(
+                        agent_name=agent_name,
+                        trade_id=rec.trade_id,
+                        symbol=rec.symbol,
+                        direction=rec.direction,
+                        net_pnl=float(rec.net_pnl),
+                        won=bool(rec.won),
+                        closed_at_utc=rec.closed_at_utc.isoformat(),
+                    )
+                except Exception as exc:
+                    logger.warning("Agent P&L attribution failed for %s (%s): %s", agent_name, rec.trade_id, exc)
                 perf = self.signal_gen.council.performance.get(agent_name)
                 if perf is not None:
                     self.db.upsert_agent_performance(
@@ -487,17 +499,32 @@ class TradingOrchestrator:
         return float(min(self.probation.weight_multiplier(name) for name in supporters))
 
     def _enforce_agent_policy(self, now_utc: datetime) -> None:
-        """Apply AdaptiveRetrainingMonitor auto-disable thresholds to council agents."""
+        """Apply AdaptiveRetrainingMonitor gate-pass and returns-based auto-disable thresholds."""
         council = self.signal_gen.council
         for perf in council.performance.values():
             if perf.disabled:
                 continue
-            if not self.retraining_monitor.should_disable_agent(perf.total_signals, perf.passed_gate):
+            reason = ""
+            if self.retraining_monitor.should_disable_agent(perf.total_signals, perf.passed_gate):
+                reason = (
+                    f"Gate pass rate {perf.gate_pass_rate:.2%} < "
+                    f"{self.retraining_monitor.min_wr_threshold:.2%} over {perf.total_signals} signals"
+                )
+            else:
+                try:
+                    pnl_rows = self.db.get_agent_pnl(agent_name=perf.agent_name, limit=self.retraining_monitor.pnl_lookback_trades * 2)
+                except Exception as exc:
+                    logger.warning("Agent P&L lookup failed for %s: %s", perf.agent_name, exc)
+                    pnl_rows = []
+                pnl_series = [float(r.get("net_pnl", 0.0)) for r in reversed(pnl_rows)]
+                if self.retraining_monitor.should_disable_agent_on_pnl(pnl_series):
+                    lookback_net = sum(pnl_series[-self.retraining_monitor.pnl_lookback_trades :])
+                    reason = (
+                        f"Attributed net P&L {lookback_net:+.2f} over last "
+                        f"{self.retraining_monitor.pnl_lookback_trades} settled trades < 0"
+                    )
+            if not reason:
                 continue
-            reason = (
-                f"Gate pass rate {perf.gate_pass_rate:.2%} < "
-                f"{self.retraining_monitor.min_wr_threshold:.2%} over {perf.total_signals} signals"
-            )
             if council.disable_agent(perf.agent_name, reason, now_utc=now_utc):
                 self.db.upsert_agent_performance(
                     {

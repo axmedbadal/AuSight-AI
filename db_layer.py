@@ -83,6 +83,16 @@ CREATE TABLE IF NOT EXISTS macro_cache (
     payload TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_pnl (
+    agent_name TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    net_pnl REAL NOT NULL DEFAULT 0.0,
+    won INTEGER NOT NULL DEFAULT 0,
+    closed_at_utc TEXT NOT NULL,
+    PRIMARY KEY (agent_name, trade_id)
+);
 CREATE TABLE IF NOT EXISTS forensics_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,
@@ -296,6 +306,20 @@ class DatabaseManager:
                 CREATE TABLE IF NOT EXISTS macro_cache (
                     fetched_at_utc TIMESTAMPTZ PRIMARY KEY,
                     payload JSONB NOT NULL
+                );
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_pnl (
+                    agent_name TEXT NOT NULL,
+                    trade_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    net_pnl DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    won BOOLEAN NOT NULL DEFAULT FALSE,
+                    closed_at_utc TIMESTAMPTZ NOT NULL,
+                    PRIMARY KEY (agent_name, trade_id)
                 );
                 """
             )
@@ -569,6 +593,63 @@ class DatabaseManager:
             )
         finally:
             await conn.close()
+
+    async def async_record_agent_pnl(
+        self,
+        agent_name: str,
+        trade_id: str,
+        symbol: str,
+        direction: str,
+        net_pnl: float,
+        won: bool,
+        closed_at_utc: str,
+    ) -> None:
+        closed_at = self._as_utc_datetime(closed_at_utc) or datetime.now(timezone.utc)
+        conn = await self._pg_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO agent_pnl (
+                    agent_name, trade_id, symbol, direction, net_pnl, won, closed_at_utc
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)
+                ON CONFLICT (agent_name, trade_id) DO UPDATE SET
+                    symbol = EXCLUDED.symbol,
+                    direction = EXCLUDED.direction,
+                    net_pnl = EXCLUDED.net_pnl,
+                    won = EXCLUDED.won,
+                    closed_at_utc = EXCLUDED.closed_at_utc
+                """,
+                str(agent_name),
+                str(trade_id),
+                str(symbol),
+                str(direction),
+                float(net_pnl),
+                1 if won else 0,
+                closed_at,
+            )
+        finally:
+            await conn.close()
+
+    async def async_get_agent_pnl(self, agent_name: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        conn = await self._pg_connection()
+        try:
+            if agent_name:
+                rows = await conn.fetch(
+                    "SELECT * FROM agent_pnl WHERE agent_name = $1 ORDER BY closed_at_utc DESC LIMIT $2",
+                    agent_name,
+                    int(limit),
+                )
+            else:
+                rows = await conn.fetch("SELECT * FROM agent_pnl ORDER BY closed_at_utc DESC LIMIT $1", int(limit))
+        finally:
+            await conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["closed_at_utc"] = self._iso(d.get("closed_at_utc"))
+            d["won"] = bool(d.get("won"))
+            out.append(d)
+        return out
 
     async def async_save_macro_cache(self, payload: dict[str, Any]) -> None:
         ts = datetime.now(timezone.utc)
@@ -896,6 +977,87 @@ class DatabaseManager:
                     str(perf.get("disabled_reason", "")),
                 ),
             )
+
+    def record_agent_pnl(
+        self,
+        agent_name: str,
+        trade_id: str,
+        symbol: str,
+        direction: str,
+        net_pnl: float,
+        won: bool,
+        closed_at_utc: str,
+    ) -> None:
+        """Persist one settled-trade P&L attribution row for an agent."""
+        if self._use_timescale():
+            try:
+                self._run_coro_sync(
+                    self.async_record_agent_pnl(
+                        agent_name, trade_id, symbol, direction, net_pnl, won, closed_at_utc
+                    )
+                )
+                return
+            except Exception as exc:
+                self._demote_from_timescale("record_agent_pnl", exc)
+        self._sqlite_record_agent_pnl(agent_name, trade_id, symbol, direction, net_pnl, won, closed_at_utc)
+
+    def _sqlite_record_agent_pnl(
+        self,
+        agent_name: str,
+        trade_id: str,
+        symbol: str,
+        direction: str,
+        net_pnl: float,
+        won: bool,
+        closed_at_utc: str,
+    ) -> None:
+        with self._sqlite_tx() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO agent_pnl (
+                    agent_name, trade_id, symbol, direction, net_pnl, won, closed_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(agent_name),
+                    str(trade_id),
+                    str(symbol),
+                    str(direction),
+                    float(net_pnl),
+                    1 if won else 0,
+                    str(closed_at_utc),
+                ),
+            )
+
+    def get_agent_pnl(self, agent_name: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        """Return persisted agent P&L attribution rows, newest first."""
+        if self._use_timescale():
+            try:
+                return self._run_coro_sync(self.async_get_agent_pnl(agent_name, limit))
+            except Exception as exc:
+                self._demote_from_timescale("get_agent_pnl", exc)
+        return self._sqlite_get_agent_pnl(agent_name, limit)
+
+    def _sqlite_get_agent_pnl(
+        self, agent_name: str | None = None, limit: int = 500
+    ) -> list[dict[str, Any]]:
+        with self._sqlite_tx() as conn:
+            if agent_name:
+                rows = conn.execute(
+                    "SELECT * FROM agent_pnl WHERE agent_name = ? ORDER BY closed_at_utc DESC LIMIT ?",
+                    (agent_name, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM agent_pnl ORDER BY closed_at_utc DESC LIMIT ?", (int(limit),)
+                ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["won"] = bool(d.get("won"))
+            d["net_pnl"] = float(d.get("net_pnl", 0.0))
+            out.append(d)
+        return out
 
     def get_candles(self, symbol: str, timeframe: str, limit: int = 200) -> list[dict[str, Any]]:
         """Return stored OHLCV candles in ascending timestamp order."""

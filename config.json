@@ -65,7 +65,9 @@
   "agent_auto_disable": {
     "enabled": true,
     "evaluation_interval_days": 7,
-    "min_wr_threshold": 0.68
+    "min_wr_threshold": 0.68,
+    "pnl_lookback_trades": 30,
+    "pnl_disable_net": 0.0
   },
   "pair_strategy_boosts": {
     "XAU_USD": { "MomentumAgent": 1.4, "PairsTradingAgent": { "enabled": true, "pairs": ["USD_JPY", "AUD_USD"] } },
@@ -121,6 +123,14 @@
   },
   "max_position_size": 0.05,
   "max_drawdown": 0.15,
+  "hard_kill_drawdown_pct": 0.25,
+  "funding_costs": {
+    "XAU_USD": { "long_bps_per_day": 1.8, "short_bps_per_day": -0.6 },
+    "EUR_USD": { "long_bps_per_day": 0.8, "short_bps_per_day": -0.3 },
+    "GBP_USD": { "long_bps_per_day": 1.0, "short_bps_per_day": -0.4 },
+    "USD_JPY": { "long_bps_per_day": 0.4, "short_bps_per_day": -1.2 },
+    "AUD_USD": { "long_bps_per_day": 1.0, "short_bps_per_day": -0.4 }
+  },
   "var_threshold": 0.05,
   "monitoring_interval": 30,
   "batch_size": 32,

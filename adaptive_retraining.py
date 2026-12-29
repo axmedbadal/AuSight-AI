@@ -28,6 +28,10 @@ class AdaptiveRetrainingMonitor:
         self.evaluation_interval_days: int = int(auto_cfg.get("evaluation_interval_days", 7))
         self.min_wr_threshold: float = float(auto_cfg.get("min_wr_threshold", 0.68))
         self.min_samples: int = 30
+        # Returns-based auto-disable: disable an agent whose settled net P&L over the
+        # most recent ``pnl_lookback_trades`` attributed trades falls below ``pnl_disable_net``.
+        self.pnl_lookback_trades: int = int(auto_cfg.get("pnl_lookback_trades", 30))
+        self.pnl_disable_net: float = float(auto_cfg.get("pnl_disable_net", 0.0))
         self.last_retrain_utc: datetime | None = None
 
     def evaluate_decay(
@@ -69,6 +73,21 @@ class AdaptiveRetrainingMonitor:
             return False
         rate = passed_gate / total_signals
         return rate < self.min_wr_threshold
+
+    def should_disable_agent_on_pnl(self, net_pnl_series: list[float]) -> bool:
+        """Disable an agent whose cumulative attributed net P&L over the lookback is negative.
+
+        Requires ``pnl_lookback_trades`` settled attributions (guards against disabling on
+        a handful of trades) and ``pnl_disable_net <= 0`` only when that cumulative sum is
+        strictly negative. Mirrors the fail-closed philosophy: no attribution data -> keep.
+        """
+        if not self.auto_disable_enabled:
+            return False
+        series = [float(x) for x in net_pnl_series if x is not None]
+        if len(series) < self.pnl_lookback_trades:
+            return False
+        lookback = series[-self.pnl_lookback_trades :]
+        return sum(lookback) < self.pnl_disable_net
 
     def mark_retrained(self, now_utc: datetime | None = None) -> None:
         self.last_retrain_utc = now_utc or datetime.now(timezone.utc)

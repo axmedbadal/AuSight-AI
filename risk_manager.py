@@ -178,13 +178,20 @@ class MarketRiskCalculator:
 class PortfolioRiskMonitor:
     """Monitors drawdown, daily/weekly loss, and total/correlated exposure."""
 
-    def __init__(self, initial_equity: float = 100000.0) -> None:
+    def __init__(
+        self,
+        initial_equity: float = 100000.0,
+        hard_kill_dd_pct: float | None = None,
+    ) -> None:
         self.peak_equity = initial_equity
         self.current_equity = initial_equity
         self.daily_start_equity = initial_equity
         self.weekly_start_equity = initial_equity
         self._day_key: str | None = None
         self._week_key: str | None = None
+        # Permanent kill-switch: once breached, halt forever (None disables it).
+        self.hard_kill_dd_pct = float(hard_kill_dd_pct) if hard_kill_dd_pct is not None else None
+        self.hard_kill_tripped = False
 
     def update_equity(self, equity: float, now_utc: datetime | None = None) -> None:
         """Update equity and re-anchor the daily/weekly loss baselines on period roll."""
@@ -200,6 +207,16 @@ class PortfolioRiskMonitor:
             self._week_key = week_key
         self.current_equity = equity
         self.peak_equity = max(self.peak_equity, equity)
+        # Hard kill-switch: if drawdown from peak exceeds threshold, halt permanently.
+        if self.hard_kill_dd_pct is not None and self.peak_equity > 0:
+            dd = (self.peak_equity - equity) / self.peak_equity
+            if dd >= self.hard_kill_dd_pct:
+                self.hard_kill_tripped = True
+                logger.warning(
+                    "Equity drawdown kill-switch tripped: %.2f%% >= %.2f%%",
+                    dd * 100.0,
+                    self.hard_kill_dd_pct * 100.0,
+                )
 
     @property
     def drawdown_pct(self) -> float:
@@ -246,7 +263,11 @@ class RiskManager:
         self.stop_manager = StopLossManager(self.config)
         self.corr_manager = CorrelationManager()
         initial_equity_usd = self.converter.account_to_usd(float(self.config.get("initial_capital", 100000.0)))
-        self.portfolio_monitor = PortfolioRiskMonitor(initial_equity_usd)
+        kill_dd = self.config.get("hard_kill_drawdown_pct")
+        self.portfolio_monitor = PortfolioRiskMonitor(
+            initial_equity_usd,
+            hard_kill_dd_pct=float(kill_dd) if kill_dd is not None else None,
+        )
 
     def evaluate_trade(
         self,
@@ -335,6 +356,11 @@ class RiskManager:
 
         # Portfolio drawdown & weekly loss limits
         dd = self.portfolio_monitor.drawdown_pct
+        if self.portfolio_monitor.hard_kill_tripped:
+            violations.append(
+                f"Hard equity kill-switch tripped (drawdown {dd:.2%} >= "
+                f"{self.portfolio_monitor.hard_kill_dd_pct:.2%}); trading permanently halted"
+            )
         if dd >= self.limits.max_drawdown:
             violations.append(f"Drawdown {dd:.2%} >= max {self.limits.max_drawdown:.2%}")
         if self.portfolio_monitor.weekly_pnl_pct <= -abs(self.limits.max_weekly_loss):

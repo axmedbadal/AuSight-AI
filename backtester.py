@@ -34,6 +34,11 @@ class BacktestConfig:
     leverage: float = 10.0
     max_holding_bars: int = 24
     timeframe_minutes: int = 15
+    # Overnight swap/funding realism. Costs are charged per held bar in basis points of
+    # notional per 24h: ``bps_per_day`` is prorated by ``timeframe_minutes / 1440``.
+    funding_enabled: bool = True
+    default_funding_long_bps_per_day: float = 0.0
+    default_funding_short_bps_per_day: float = 0.0
 
 
 @dataclass
@@ -179,6 +184,30 @@ class Backtester:
         self.account_currency: str = get_account_currency(self.app_config)
         self.converter: CurrencyConverter = get_currency_converter(self.app_config)
         self.account_currency = self.converter.account_currency
+        fund_cfg = self.app_config.get("funding_costs", {}) or {}
+        # Per-instrument funding bps/day, falling back to BacktestConfig defaults.
+        self.funding_long_bps: dict[str, float] = {
+            k: float(v.get("long_bps_per_day", 0.0)) if isinstance(v, dict) else float(v)
+            for k, v in fund_cfg.items()
+            if isinstance(v, (int, float, dict))
+        }
+        self.funding_short_bps: dict[str, float] = {
+            k: float(v.get("short_bps_per_day", 0.0)) if isinstance(v, dict) else float(v)
+            for k, v in fund_cfg.items()
+            if isinstance(v, (int, float, dict))
+        }
+
+    def _funding_bps_per_day(self, norm: str, direction: str) -> float:
+        """Return funding bps/day for the instrument/direction (0.0 when disabled)."""
+        if not self.bt_config.funding_enabled:
+            return 0.0
+        table = self.funding_long_bps if direction == "BUY" else self.funding_short_bps
+        val = table.get(norm)
+        if val is not None:
+            return val
+        if direction == "BUY":
+            return self.bt_config.default_funding_long_bps_per_day
+        return self.bt_config.default_funding_short_bps_per_day
 
     def run(
         self,
@@ -288,7 +317,14 @@ class Backtester:
                     total_slip = open_pos["entry_slip_cost"] + float(
                         self.converter.usd_to_account(notional_usd * (slip_exit.slippage_bps / 10000.0))
                     )
-                    net_pnl = gross_pnl - total_fees
+                    # Overnight/funding cost: prorate bps/day by bar interval.
+                    funding_bps_per_day = self._funding_bps_per_day(norm, d)
+                    bars_held = max(1, i - open_pos["entry_idx"])
+                    bars_per_day = 1440.0 / max(1, self.bt_config.timeframe_minutes)
+                    funding_cost = float(
+                        self.converter.usd_to_account(notional_usd * (funding_bps_per_day / 10000.0) / bars_per_day * bars_held)
+                    )
+                    net_pnl = gross_pnl - total_fees - funding_cost
                     capital += net_pnl
                     trades.append(
                         {
@@ -302,6 +338,7 @@ class Backtester:
                             "gross_pnl": gross_pnl,
                             "fees": total_fees,
                             "slippage_cost": total_slip,
+                            "funding_cost": round(funding_cost, 4),
                             "net_pnl": net_pnl,
                             "pips": pips,
                             "exit_reason": reason,
