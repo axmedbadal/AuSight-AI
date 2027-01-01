@@ -1,12 +1,14 @@
-"""OANDA v20 streaming pricing consumer with a thread-safe latest-tick cache.
+"""Free market-data streaming price cache with a REST poller backend.
 
-Read-only market data only: the streaming endpoint used here is the OANDA practice
-pricing stream. No order endpoint exists anywhere in this module.
+Read-only market data only. No broker order endpoint exists anywhere in this
+module. Prices are populated by polling free keyless sources
+(Frankfurter.app for FX spot, Yahoo Finance as fallback) and exposed through a
+thread-safe ``StreamingPriceCache`` so the trading orchestrator can read a live
+mid without depending on OANDA credentials.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -19,14 +21,10 @@ from ausight_ai.core.config import normalize_symbol
 
 logger = logging.getLogger(__name__)
 
-# Practice pricing stream (read-only). Intentionally no live/trade endpoint constant.
-OANDA_PRACTICE_STREAM_BASE = "wss://stream-fxpractice.oanda.com/v3/accounts"
-OANDA_PRACTICE_STREAM_HTTP_BASE = "https://stream-fxpractice.oanda.com/v3/accounts"
-
 
 @dataclass(frozen=True)
 class PriceTick:
-    """One normalized bid/ask tick from the OANDA pricing stream."""
+    """One normalized bid/ask tick."""
 
     symbol: str
     bid: float
@@ -46,7 +44,7 @@ class PriceTick:
 
 
 def parse_price_message(payload: str | dict[str, Any]) -> PriceTick | None:
-    """Parse one OANDA ``PRICE`` stream message; returns ``None`` for heartbeats/invalid data."""
+    """Parse a ``PRICE``-style message dict into a ``PriceTick``; ``None`` for invalid."""
     if isinstance(payload, (bytes, bytearray)):
         try:
             payload = payload.decode("utf-8")
@@ -65,20 +63,26 @@ def parse_price_message(payload: str | dict[str, Any]) -> PriceTick | None:
     else:
         return None
 
-    if not isinstance(data, dict) or data.get("type") != "PRICE":
+    if not isinstance(data, dict) or data.get("type") not in ("PRICE", "tick", "quote"):
         return None
-    instrument = data.get("instrument")
+    instrument = data.get("instrument") or data.get("symbol")
     bids = data.get("bids") or []
     asks = data.get("asks") or []
+    bid = None
+    ask = None
     try:
-        bid = float(bids[0]["price"])
-        ask = float(asks[0]["price"])
+        if bids and asks:
+            bid = float(bids[0]["price"])
+            ask = float(asks[0]["price"])
+        else:
+            bid = float(data.get("bid"))
+            ask = float(data.get("ask"))
     except (IndexError, KeyError, TypeError, ValueError):
         return None
-    if not instrument or bid <= 0 or ask <= 0 or ask < bid:
+    if not instrument or bid is None or ask is None or bid <= 0 or ask <= 0 or ask < bid:
         return None
 
-    ts_raw = str(data.get("time", "") or "").strip()
+    ts_raw = str(data.get("time", "") or data.get("timestamp", "") or "").strip()
     timestamp: datetime | None = None
     try:
         match = re.match(
@@ -89,7 +93,7 @@ def parse_price_message(payload: str | dict[str, Any]) -> PriceTick | None:
             if frac:
                 frac = "." + (frac[1:] + "000000")[:6]
             tz_norm = "+00:00" if tz_part == "Z" else tz_part
-            if len(tz_norm) == 5 and tz_norm[0] in "+-":  # +0100 -> +01:00
+            if len(tz_norm) == 5 and tz_norm[0] in "+-":
                 tz_norm = tz_norm[:3] + ":" + tz_norm[3:]
             timestamp = datetime.fromisoformat(base + frac + tz_norm)
         else:
@@ -153,92 +157,27 @@ class StreamingPriceCache:
             self._ticks.clear()
 
 
-class OandaPriceStreamer:
-    """Read-only OANDA v20 streaming pricing consumer (newline-delimited HTTP stream)."""
+class FreePricePoller:
+    """Polls free keyless spot sources and writes ticks into ``StreamingPriceCache``.
+
+    Sources (tried in order): Frankfurter.app (fast, no key, FX pairs), then
+    Yahoo Finance last-candle close (any symbol). Runs on a daemon thread loop
+    with a configurable poll interval.
+    """
 
     def __init__(
         self,
-        account_id: str,
-        api_key: str,
-        instruments: list[str],
+        collector: Any,
         cache: StreamingPriceCache | None = None,
-        base_url: str = OANDA_PRACTICE_STREAM_HTTP_BASE,
-        reconnect_seconds: float = 2.0,
-        max_reconnect_seconds: float = 30.0,
-        timeout_seconds: float = 30.0,
+        instruments: list[str] | None = None,
+        poll_interval_seconds: float = 5.0,
     ) -> None:
-        self.account_id = account_id
-        self.api_key = api_key
-        self.instruments = [normalize_symbol(s) for s in instruments]
+        self.collector = collector
         self.cache = cache or StreamingPriceCache()
-        self.base_url = base_url.rstrip("/")
-        self.reconnect_seconds = max(0.05, float(reconnect_seconds))
-        self.max_reconnect_seconds = max(self.reconnect_seconds, float(max_reconnect_seconds))
-        self.timeout_seconds = max(1.0, float(timeout_seconds))
-
-    @property
-    def stream_url(self) -> str:
-        return f"{self.base_url}/{self.account_id}/pricing/stream"
-
-    async def consume(self, session: Any, stop_event: asyncio.Event | None = None) -> int:
-        """Consume one stream connection until closed or ``stop_event`` is set."""
-        import aiohttp
-
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Accept-Datetime-Format": "RFC3339",
-        }
-        params = {"instruments": ",".join(self.instruments)}
-        timeout = aiohttp.ClientTimeout(total=None, sock_read=self.timeout_seconds)
-        received = 0
-        async with session.get(self.stream_url, headers=headers, params=params, timeout=timeout) as resp:
-            resp.raise_for_status()
-            async for raw_line in resp.content:
-                if stop_event is not None and stop_event.is_set():
-                    break
-                tick = parse_price_message(raw_line)
-                if tick is not None:
-                    self.cache.update(tick)
-                    received += 1
-        return received
-
-    async def run(self, stop_event: asyncio.Event | None = None) -> None:
-        """Run with exponential-backoff reconnect until stopped (cancellation-safe)."""
-        import aiohttp
-
-        stop = stop_event or asyncio.Event()
-        backoff = self.reconnect_seconds
-        while not stop.is_set():
-            try:
-                async with aiohttp.ClientSession() as session:
-                    await self.consume(session, stop)
-                backoff = self.reconnect_seconds
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("OANDA pricing stream disconnected (%s); reconnecting in %.1fs", exc, backoff)
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=backoff)
-                except asyncio.TimeoutError:
-                    pass
-                backoff = min(self.max_reconnect_seconds, backoff * 2.0)
-                continue
-            if not stop.is_set():
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=backoff)
-                except asyncio.TimeoutError:
-                    pass
-
-
-class PriceStreamRunner:
-    """Runs an ``OandaPriceStreamer`` on a daemon thread with its own asyncio loop."""
-
-    def __init__(self, streamer: OandaPriceStreamer, cache: StreamingPriceCache | None = None) -> None:
-        self.streamer = streamer
-        self.cache = cache or streamer.cache
+        self.instruments = [normalize_symbol(s) for s in (instruments or [])]
+        self.poll_interval_seconds = max(0.5, float(poll_interval_seconds))
         self._thread: threading.Thread | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._stop_event: asyncio.Event | None = None
+        self._stop_event = threading.Event()
         self._started = threading.Event()
 
     @property
@@ -248,63 +187,59 @@ class PriceStreamRunner:
     def start(self) -> None:
         if self.is_running:
             return
+        self._stop_event.clear()
         self._started.clear()
-        self._thread = threading.Thread(target=self._run, name="ausight-price-stream", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="ausight-free-price-poller", daemon=True)
         self._thread.start()
         self._started.wait(timeout=2.0)
 
     def _run(self) -> None:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        self._loop = loop
+        self._started.set()
         try:
-            stop_event = asyncio.Event()
-            self._stop_event = stop_event
-            self._started.set()
-            loop.run_until_complete(self.streamer.run(stop_event))
-        except Exception as exc:
-            logger.warning("Price stream thread stopped: %s", exc)
+            while not self._stop_event.is_set():
+                for sym in self.instruments:
+                    if self._stop_event.is_set():
+                        break
+                    try:
+                        mid, spread_bps = self.collector.fetch_spot(sym)
+                        if mid and mid > 0:
+                            # Construct a symmetric tick around mid using spread_bps.
+                            half = (spread_bps / 10000.0) * mid / 2.0
+                            tick = PriceTick(
+                                symbol=sym,
+                                bid=mid - half,
+                                ask=mid + half,
+                                timestamp=datetime.now(timezone.utc),
+                            )
+                            self.cache.update(tick)
+                    except Exception as exc:
+                        logger.debug("Free price poll failed for %s: %s", sym, exc)
+                self._stop_event.wait(self.poll_interval_seconds)
         finally:
             self._started.set()
-            try:
-                loop.close()
-            except Exception:
-                pass
 
     def stop(self, timeout: float = 5.0) -> None:
-        loop, stop_event = self._loop, self._stop_event
-        if loop is not None and stop_event is not None:
-            try:
-                loop.call_soon_threadsafe(stop_event.set)
-            except RuntimeError:
-                pass
+        self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=timeout)
 
 
-def create_stream_runner(
+def create_price_poller(
     config: dict[str, Any],
+    collector: Any,
     cache: StreamingPriceCache | None = None,
-) -> PriceStreamRunner | None:
-    """Build a runner from config; returns ``None`` when disabled or credentials are absent."""
+) -> FreePricePoller | None:
+    """Build a free price poller from config. Returns ``None`` when disabled."""
     stream_cfg = config.get("streaming", {}) or {}
     if not bool(stream_cfg.get("enabled", True)):
-        return None
-    api_key = str(config.get("oanda_api_key", "") or "")
-    account_id = str(config.get("oanda_account_id", "") or "")
-    if not api_key or not account_id:
         return None
     instruments = list(config.get("fx_universe", []))
     if not instruments:
         return None
     shared_cache = cache or StreamingPriceCache()
-    streamer = OandaPriceStreamer(
-        account_id=account_id,
-        api_key=api_key,
-        instruments=instruments,
+    return FreePricePoller(
+        collector=collector,
         cache=shared_cache,
-        reconnect_seconds=float(stream_cfg.get("reconnect_seconds", 2.0)),
-        max_reconnect_seconds=float(stream_cfg.get("max_reconnect_seconds", 30.0)),
-        timeout_seconds=float(stream_cfg.get("timeout_seconds", 30.0)),
+        instruments=instruments,
+        poll_interval_seconds=float(stream_cfg.get("poll_interval_seconds", 5.0)),
     )
-    return PriceStreamRunner(streamer, cache=shared_cache)

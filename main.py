@@ -23,6 +23,7 @@ from ausight_ai.core.config import get_pip_definition, load_config, normalize_sy
 from backtester import AISignalStrategy, BacktestConfig, Backtester, MACDStrategy, RSIStrategy, SMAStrategy
 from data_collector import DataCollector
 from logging_config import configure_logging
+from price_streamer import StreamingPriceCache, create_price_poller
 from report_writer import ReportWriter
 from trading_orchestrator import TradingOrchestrator
 
@@ -56,27 +57,26 @@ def cmd_analyze(args: argparse.Namespace, config: dict[str, Any]) -> int:
     return 0
 
 
-def _start_stream(config: dict[str, Any]) -> tuple[Any, Any]:
-    """Start the optional OANDA practice pricing stream; returns ``(cache, runner_or_None)``."""
-    from price_streamer import StreamingPriceCache, create_stream_runner
-
+def _start_stream(config: dict[str, Any], orch: TradingOrchestrator) -> tuple[Any, Any]:
+    """Start the free price poller (Frankfurter + Yahoo fallback); returns ``(cache, poller_or_None)``."""
     cache = StreamingPriceCache()
-    runner = create_stream_runner(config, cache=cache)
-    if runner is None:
+    poller = create_price_poller(config, orch, cache=cache)
+    if poller is None:
         return cache, None
     try:
-        runner.start()
-        print("[STREAM] OANDA practice pricing stream active")
-        return cache, runner
+        poller.start()
+        print("[STREAM] Free price poller active (Frankfurter.app + Yahoo fallback)")
+        return cache, poller
     except Exception as exc:
-        print(f"[STREAM] unavailable ({exc}); falling back to REST bars")
+        print(f"[STREAM] price poller unavailable ({exc}); continuing without live ticks")
         return cache, None
 
 
 def cmd_monitor(args: argparse.Namespace, config: dict[str, Any]) -> int:
-    cache, runner = _start_stream(config)
+    cache = StreamingPriceCache()
+    orch = TradingOrchestrator(config, price_cache=cache)
+    cache, poller = _start_stream(config, orch)
     try:
-        orch = TradingOrchestrator(config, price_cache=cache)
         symbols = [normalize_symbol(args.symbol)] if args.symbol else list(config.get("fx_universe", ["XAU_USD"]))
         tf = args.timeframe or config.get("default_timeframe", "15m")
         cycles = args.cycles if args.cycles is not None else 1
@@ -96,17 +96,18 @@ def cmd_monitor(args: argparse.Namespace, config: dict[str, Any]) -> int:
                 time.sleep(min(interval, args.sleep_cap))
         return 0
     finally:
-        if runner is not None:
-            runner.stop()
+        if poller is not None:
+            poller.stop()
 
 
 def cmd_trade(args: argparse.Namespace, config: dict[str, Any]) -> int:
     if not args.dry_run and not args.test:
         print("Refusing live trade mode: AuSight AI is paper-trading only. Pass --test --dry-run.")
         return 1
-    cache, runner = _start_stream(config)
+    cache = StreamingPriceCache()
+    orch = TradingOrchestrator(config, price_cache=cache)
+    cache, poller = _start_stream(config, orch)
     try:
-        orch = TradingOrchestrator(config, price_cache=cache)
         sym = normalize_symbol(args.symbol or "EUR_USD")
         outcome = orch.run_symbol_cycle(sym, timeframe=args.timeframe or "15m", allow_synthetic_fallback=True, bars=args.bars)
         snap = orch.paper_engine.snapshot()
@@ -116,8 +117,8 @@ def cmd_trade(args: argparse.Namespace, config: dict[str, Any]) -> int:
         )
         return 0
     finally:
-        if runner is not None:
-            runner.stop()
+        if poller is not None:
+            poller.stop()
 
 
 def cmd_backtest(args: argparse.Namespace, config: dict[str, Any]) -> int:

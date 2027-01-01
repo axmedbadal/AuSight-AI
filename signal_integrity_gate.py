@@ -88,6 +88,20 @@ class SignalIntegrityGate:
         self.news_blackout_minutes: int = int(
             self.config.get("circuit_breakers", {}).get("news_event_blackout_minutes", 30)
         )
+        # Extra edge margin above breakeven win rate required for a signal to
+        # pass the expected-value filter (10% by default).
+        self.ev_edge_margin: float = float(
+            self.config.get("signal_quality", {}).get("ev_edge_margin", 0.10)
+        )
+        # Regime multiplier applied to the breakeven-required meta probability
+        # (choppier regimes need a higher edge to compensate for noise).
+        self.regime_meta_boost: dict[str, float] = {
+            "TRENDING_UP": 1.0,
+            "TRENDING_DOWN": 1.0,
+            "SIDEWAYS": 1.10,
+            "VOLATILE": 1.25,
+            "UNKNOWN": 1.15,
+        }
 
     def evaluate(
         self,
@@ -272,6 +286,37 @@ class SignalIntegrityGate:
         else:
             failed_checks.append("independent_confirmation")
             reasons.append(f"Independent sources {sources_count} < {self.min_sources}")
+
+        # 9. Expected-value filter: calibrated meta-probability must exceed the
+        #    breakeven win rate implied by the symbol's stop/take-profit, plus an
+        #    edge margin (scaled by regime). Prevents taking low-probability setups
+        #    that mathematically lose over time even if they pass the other checks.
+        signal_sym = str(getattr(signal, "symbol", "") or "").upper()
+        sl_pips = float(
+            (self.config.get("risk_management", {}).get("stop_loss_pips", {}) or {}).get(
+                signal_sym, 0.0
+            )
+        ) or 30.0
+        tp_pips = float(
+            (self.config.get("risk_management", {}).get("take_profit_pips", {}) or {}).get(
+                signal_sym, 0.0
+            )
+        ) or 60.0
+        if sl_pips > 0 and tp_pips > 0:
+            breakeven = sl_pips / (sl_pips + tp_pips)
+            regime_boost = self.regime_meta_boost.get(regime, 1.10)
+            required_prob = min(0.95, breakeven * (1.0 + self.ev_edge_margin) * regime_boost)
+            if meta_prob >= required_prob:
+                passed_checks.append("expected_value")
+            else:
+                failed_checks.append("expected_value")
+                reasons.append(
+                    f"Meta prob {meta_prob:.2f} < EV-required {required_prob:.2f} "
+                    f"(breakeven {breakeven:.2f}, regime {regime})"
+                )
+        else:
+            passed_checks.append("expected_value")
+
 
         return GateResult(
             passed=len(failed_checks) == 0,

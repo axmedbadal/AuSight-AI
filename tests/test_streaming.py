@@ -1,8 +1,7 @@
-"""Tests for OANDA practice pricing stream parsing, cache, runner, and orchestrator wiring."""
+"""Tests for free price poller (Frankfurter.app + Yahoo fallback), cache, and orchestrator wiring."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -10,11 +9,10 @@ import pytest
 
 from data_collector import DataCollector
 from price_streamer import (
-    OandaPriceStreamer,
-    PriceStreamRunner,
+    FreePricePoller,
     PriceTick,
     StreamingPriceCache,
-    create_stream_runner,
+    create_price_poller,
     parse_price_message,
 )
 from trading_orchestrator import TradingOrchestrator
@@ -26,8 +24,8 @@ def test_parse_price_message_and_validation() -> None:
             "type": "PRICE",
             "instrument": "EUR_USD",
             "time": "2026-06-10T14:30:00.000000000Z",
-            "bids": [{"price": "1.10000"}],
-            "asks": [{"price": "1.10020"}],
+            "bid": "1.10000",
+            "ask": "1.10020",
         }
     )
     tick = parse_price_message(raw)
@@ -38,10 +36,10 @@ def test_parse_price_message_and_validation() -> None:
 
     assert parse_price_message("not json") is None
     assert parse_price_message({"type": "HEARTBEAT"}) is None
-    assert parse_price_message({"type": "PRICE", "instrument": "EUR_USD", "bids": [], "asks": []}) is None
+    assert parse_price_message({"type": "PRICE", "instrument": "EUR_USD", "bid": None, "ask": None}) is None
     assert (
         parse_price_message(
-            {"type": "PRICE", "instrument": "EUR_USD", "bids": [{"price": "1.2"}], "asks": [{"price": "1.1"}]}
+            {"type": "PRICE", "instrument": "EUR_USD", "bid": "1.2", "ask": "1.1"}
         )
         is None
     )
@@ -60,97 +58,29 @@ def test_streaming_price_cache_freshness() -> None:
     assert cache.snapshot() == {}
 
 
-class _FakeContent:
-    def __init__(self, lines: list[bytes]) -> None:
-        self._lines = lines
-
-    def __aiter__(self):
-        self._iter = iter(self._lines)
-        return self
-
-    async def __anext__(self) -> bytes:
-        try:
-            return next(self._iter)
-        except StopIteration:
-            raise StopAsyncIteration from None
+class _IdlePoller(FreePricePoller):
+    def _run(self) -> None:
+        self._started.set()
+        self._stop_event.wait()
 
 
-class _FakeResponse:
-    def __init__(self, lines: list[bytes]) -> None:
-        self.content = _FakeContent(lines)
-
-    def raise_for_status(self) -> None:
-        return None
-
-    async def __aenter__(self) -> _FakeResponse:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
+def test_free_poller_starts_and_stops_cleanly(app_config: dict) -> None:
+    collector = DataCollector(app_config)
+    poller = FreePricePoller(collector, instruments=["EUR_USD"], poll_interval_seconds=0.5)
+    poller.start()
+    assert poller.is_running is True
+    poller.stop(timeout=3.0)
+    assert poller.is_running is False
 
 
-class _FakeSession:
-    def __init__(self, lines: list[bytes]) -> None:
-        self.lines = lines
-        self.calls: list[tuple[str, dict]] = []
-
-    def get(self, url: str, **kwargs):
-        self.calls.append((url, kwargs))
-        return _FakeResponse(self.lines)
-
-
-def test_streamer_consume_updates_cache_and_uses_practice_endpoint() -> None:
-    lines = [
-        b'{"type":"HEARTBEAT"}\n',
-        json.dumps(
-            {
-                "type": "PRICE",
-                "instrument": "XAU_USD",
-                "time": "2026-06-10T14:30:00Z",
-                "bids": [{"price": "2649.5"}],
-                "asks": [{"price": "2650.5"}],
-            }
-        ).encode()
-        + b"\n",
-    ]
-    cache = StreamingPriceCache()
-    streamer = OandaPriceStreamer("acct-1", "tok", ["XAU_USD"], cache=cache)
-    session = _FakeSession(lines)
-    count = asyncio.run(streamer.consume(session))
-    assert count == 1
-    assert cache.latest("XAU_USD") is not None
-    assert cache.latest_mid("XAU_USD") == pytest.approx(2650.0)
-    url, kwargs = session.calls[0]
-    assert url == "https://stream-fxpractice.oanda.com/v3/accounts/acct-1/pricing/stream"
-    assert kwargs["headers"]["Authorization"] == "Bearer tok"
-    assert kwargs["params"]["instruments"] == "XAU_USD"
-
-
-def test_stream_runner_starts_and_stops_cleanly() -> None:
-    class _IdleStreamer(OandaPriceStreamer):
-        async def run(self, stop_event=None) -> None:
-            assert stop_event is not None
-            await stop_event.wait()
-
-    runner = PriceStreamRunner(_IdleStreamer("acct", "key", ["EUR_USD"]))
-    runner.start()
-    assert runner.is_running is True
-    runner.stop(timeout=3.0)
-    assert runner.is_running is False
-
-
-def test_create_stream_runner_requires_credentials_and_enabled_flag(app_config: dict) -> None:
-    app_config["oanda_api_key"] = ""
-    app_config["oanda_account_id"] = ""
-    assert create_stream_runner(app_config) is None
-    app_config["oanda_api_key"] = "k"
-    app_config["oanda_account_id"] = "a"
+def test_create_price_poller_requires_enabled_flag(app_config: dict) -> None:
+    collector = DataCollector(app_config)
     app_config["streaming"]["enabled"] = False
-    assert create_stream_runner(app_config) is None
+    assert create_price_poller(app_config, collector) is None
     app_config["streaming"]["enabled"] = True
-    runner = create_stream_runner(app_config)
-    assert runner is not None
-    assert runner.streamer.stream_url.endswith("/a/pricing/stream")
+    poller = create_price_poller(app_config, collector)
+    assert poller is not None
+    assert poller.instruments == ["XAU_USD", "EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD"]
 
 
 def test_orchestrator_marks_positions_with_fresh_streaming_price(app_config: dict) -> None:
@@ -167,3 +97,22 @@ def test_orchestrator_marks_positions_with_fresh_streaming_price(app_config: dic
     orch.run_symbol_cycle("EUR_USD", timeframe="15m", df_override=df, extra_context={"now_utc": now})
     assert len(orch.paper_engine.open_positions) == 0
     assert orch.paper_engine.closed_trades[-1].exit_reason == "stop_loss"
+
+
+def test_free_poller_writes_tick_to_cache(app_config: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    collector = DataCollector(app_config)
+
+    def fake_fetch_spot(symbol: str) -> tuple[float, float]:
+        return 1.1000, 1.0
+
+    monkeypatch.setattr(collector, "fetch_spot", fake_fetch_spot)
+    cache = StreamingPriceCache()
+    poller = FreePricePoller(collector, cache=cache, instruments=["EUR_USD"], poll_interval_seconds=0.05)
+    poller.start()
+    import time as _time
+
+    _time.sleep(0.2)
+    poller.stop(timeout=3.0)
+    tick = cache.latest("EUR_USD")
+    assert tick is not None
+    assert tick.mid == pytest.approx(1.1000)

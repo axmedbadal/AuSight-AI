@@ -1,4 +1,4 @@
-"""End-to-end integration tests: mocked OANDA feed -> Council -> Gate -> Risk -> PaperEngine -> DB."""
+"""End-to-end integration tests: mocked Yahoo feed -> Council -> Gate -> Risk -> PaperEngine -> DB."""
 
 from __future__ import annotations
 
@@ -12,38 +12,39 @@ from data_collector import DataCollector
 from trading_orchestrator import TradingOrchestrator
 
 
-def _mock_oanda_session(df: pd.DataFrame) -> MagicMock:
+def _mock_yahoo_session(df: pd.DataFrame) -> MagicMock:
     session = MagicMock()
     resp = MagicMock(status_code=200)
     resp.raise_for_status = MagicMock()
-    candles = []
-    for _, row in df.iterrows():
-        c_px = float(row["close"])
-        candles.append(
-            {
-                "complete": True,
-                "time": pd.to_datetime(row["timestamp"], utc=True).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "volume": int(row["volume"]),
-                "mid": {
-                    "o": f"{float(row['open']):.5f}",
-                    "h": f"{float(row['high']):.5f}",
-                    "l": f"{float(row['low']):.5f}",
-                    "c": f"{c_px:.5f}",
-                },
-                "bid": {"c": f"{c_px * 0.99995:.5f}"},
-                "ask": {"c": f"{c_px * 1.00005:.5f}"},
-            }
-        )
-    resp.json.return_value = {"candles": candles}
+    timestamps = [int(pd.to_datetime(ts, utc=True).timestamp()) for ts in df["timestamp"]]
+    resp.json.return_value = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": timestamps,
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [float(v) for v in df["open"]],
+                                "high": [float(v) for v in df["high"]],
+                                "low": [float(v) for v in df["low"]],
+                                "close": [float(v) for v in df["close"]],
+                                "volume": [float(v) for v in df["volume"]],
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
     session.get.return_value = resp
     return session
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("symbol", ["XAU_USD", "EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD"])
-def test_full_pipeline_with_mocked_oanda_feed(symbol: str, app_config: dict) -> None:
-    app_config["oanda_api_key"] = "mock-practice-key"
-    app_config["data_source_priority"] = ["oanda"]
+def test_full_pipeline_with_mocked_yahoo_feed(symbol: str, app_config: dict) -> None:
+    app_config["data_source_priority"] = ["yahoo"]
     now_dt = datetime(2026, 6, 10, 14, 30, tzinfo=timezone.utc)
     df = DataCollector.generate_synthetic_ohlcv(symbol, "15m", bars=180, seed=21, end_time_utc=now_dt)
     # Force strong uptrend + volume spike on final bar
@@ -51,7 +52,7 @@ def test_full_pipeline_with_mocked_oanda_feed(symbol: str, app_config: dict) -> 
     df.loc[160:, "high"] = df.loc[160:, "close"] * 1.001
     df.iloc[-1, df.columns.get_loc("volume")] = float(df["volume"].mean()) * 4.0
 
-    collector = DataCollector(app_config, session=_mock_oanda_session(df))
+    collector = DataCollector(app_config, session=_mock_yahoo_session(df))
     orch = TradingOrchestrator(app_config, collector=collector)
     orch.gate.calendar.clear_events()
     orch.risk_manager.breakers.calendar.clear_events()
@@ -73,7 +74,7 @@ def test_full_pipeline_with_mocked_oanda_feed(symbol: str, app_config: dict) -> 
             "data_age_seconds": 1.0,
         },
     )
-    assert outcome.data_source == "oanda"
+    assert outcome.data_source == "yahoo"
     assert outcome.bundle.council_signal.total_agents == 15
     # Decision must be persisted in SQLite regardless of pass or fail
     signals = orch.db.get_recent_signals(5)

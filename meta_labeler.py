@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.isotonic import IsotonicRegression
 from xgboost import XGBClassifier
 
 logger = logging.getLogger(__name__)
@@ -86,10 +88,20 @@ class MetaLabeler:
         ml_cfg = self.config.get("meta_labeler", {})
         self.walk_forward_rounds: int = int(ml_cfg.get("walk_forward_rounds", 30))
         self.min_prob_success: float = float(ml_cfg.get("min_prob_success", 0.75))
+        self.calibration_fraction: float = float(ml_cfg.get("calibration_fraction", 0.15))
         self.model: XGBClassifier | None = None
+        self._cal_x: list[float] | None = None
+        self._cal_y: list[float] | None = None
         self.last_report: WalkForwardReport | None = None
         self.model_path: Path = Path(str(self.config.get("models_dir", "models"))) / "meta_labeler.json"
+        self.calibration_path: Path = Path(str(self.config.get("models_dir", "models"))) / "meta_labeler_calib.json"
         self._load_if_exists()
+        self._load_calibration_if_exists()
+
+    @property
+    def calibrator(self) -> bool:
+        """True when a calibration curve is loaded (used by callers/tests)."""
+        return self._cal_x is not None and self._cal_y is not None
 
     def _load_if_exists(self) -> bool:
         """Load a previously trained meta-labeler from ``model_path`` if present."""
@@ -106,13 +118,48 @@ class MetaLabeler:
             self.model = None
             return False
 
+    def _load_calibration_if_exists(self) -> bool:
+        """Load a previously persisted piecewise-linear calibration curve if present."""
+        if not self.calibration_path.exists():
+            return False
+        try:
+            raw = json.loads(self.calibration_path.read_text(encoding="utf-8"))
+            x_thresholds = raw.get("x_thresholds")
+            y_thresholds = raw.get("y_thresholds")
+            if x_thresholds is None or y_thresholds is None:
+                return False
+            self._cal_x = [float(v) for v in x_thresholds]
+            self._cal_y = [float(v) for v in y_thresholds]
+            logger.info("Loaded calibration curve from %s", self.calibration_path)
+            return True
+        except Exception as exc:
+            logger.warning("Could not load calibrator %s: %s", self.calibration_path, exc)
+            self._cal_x = None
+            self._cal_y = None
+            return False
+
+    def _save_calibration(self) -> None:
+        """Persist the piecewise-linear calibration knots to JSON."""
+        if self._cal_x is None or self._cal_y is None:
+            return
+        try:
+            self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "x_thresholds": self._cal_x,
+                "y_thresholds": self._cal_y,
+            }
+            self.calibration_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except Exception as exc:
+            logger.warning("Could not persist calibrator %s: %s", self.calibration_path, exc)
+
     def save(self, path: str | Path | None = None) -> Path:
-        """Persist the trained XGBoost model (JSON) to ``path`` or ``model_path``."""
+        """Persist the trained XGBoost model (JSON) and its calibrator."""
         if self.model is None:
             raise RuntimeError("No trained meta-labeler model to save")
         target = Path(path) if path is not None else self.model_path
         target.parent.mkdir(parents=True, exist_ok=True)
         self.model.save_model(str(target))
+        self._save_calibration()
         return target
 
     @staticmethod
@@ -255,20 +302,51 @@ class MetaLabeler:
         if std_wr > 0.05:
             reasons.append(f"Window std {std_wr:.3f} > 0.05")
 
-        # Fit final model on full dataset
+        # Fit final model on a chronological train slice and calibrate on the holdout
+        # so emitted probabilities are calibrated rather than raw XGBoost scores.
+        self._cal_x = None
+        self._cal_y = None
         if len(np.unique(y)) >= 2:
-            final_model = XGBClassifier(
-                n_estimators=200,
-                max_depth=5,
-                learning_rate=0.08,
-                subsample=0.8,
-                colsample_bytree=0.8,
-                eval_metric="logloss",
-                random_state=42,
-                n_jobs=1,
-            )
-            final_model.fit(X, y)
-            self.model = final_model
+            cal_split = max(100, int(n * (1.0 - self.calibration_fraction)))
+            cal_split = min(cal_split, n - 1)
+            X_tr, y_tr = X[:cal_split], y[:cal_split]
+            X_hold, y_hold = X[cal_split:], y[cal_split:]
+            if len(np.unique(y_tr)) >= 2 and len(X_hold) > 0:
+                final_model = XGBClassifier(
+                    n_estimators=200,
+                    max_depth=5,
+                    learning_rate=0.08,
+                    subsample=0.8,
+                    colsample_bytree=0.8,
+                    eval_metric="logloss",
+                    random_state=42,
+                    n_jobs=1,
+                )
+                final_model.fit(X_tr, y_tr)
+                self.model = final_model
+                # Isotonic calibration on never-trained-on holdout probabilities.
+                hold_proba = final_model.predict_proba(X_hold)
+                classes = list(getattr(final_model, "classes_", [0, 1]))
+                idx = classes.index(1) if 1 in classes else -1
+                if idx >= 0 and len(np.unique(y_hold)) >= 2:
+                    cal = IsotonicRegression(out_of_bounds="clip")
+                    cal.fit(hold_proba[:, idx], y_hold)
+                    # Store calibration knots as plain lists for robust JSON persistence.
+                    self._cal_x = [float(v) for v in getattr(cal, "X_thresholds_", [])]
+                    self._cal_y = [float(v) for v in getattr(cal, "y_thresholds_", [])]
+            else:
+                final_model = XGBClassifier(
+                    n_estimators=200,
+                    max_depth=5,
+                    learning_rate=0.08,
+                    subsample=0.8,
+                    colsample_bytree=0.8,
+                    eval_metric="logloss",
+                    random_state=42,
+                    n_jobs=1,
+                )
+                final_model.fit(X, y)
+                self.model = final_model
         else:
             self.model = None
 
@@ -300,7 +378,13 @@ class MetaLabeler:
             # class 1 probability (XGBoost JSON reloads may omit classes_, default to [0, 1])
             classes = list(getattr(self.model, "classes_", [0, 1]))
             idx = classes.index(1) if 1 in classes else -1
-            return float(proba[idx]) if idx >= 0 else 0.5
+            raw = float(proba[idx]) if idx >= 0 else 0.5
+            if self._cal_x is not None and self._cal_y is not None:
+                try:
+                    return float(np.interp(raw, self._cal_x, self._cal_y))
+                except Exception as exc:
+                    logger.warning("Calibration failed (%s); returning raw probability", exc)
+            return raw
 
         # Fail-closed neutral baseline when model has not yet been trained
         return 0.5

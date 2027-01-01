@@ -268,7 +268,7 @@ def get_currency_converter(config: dict[str, Any] | None = None) -> CurrencyConv
 
 
 def normalize_symbol(symbol: str) -> str:
-    """Normalize common forex/gold symbol formats to OANDA underscore style (e.g. ``EUR_USD``)."""
+    """Normalize common forex/gold symbol formats to underscore style (e.g. ``EUR_USD``)."""
     cleaned = symbol.strip().upper()
     if cleaned in DEFAULT_PIP_DEFINITIONS:
         return cleaned
@@ -309,7 +309,7 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]
             "fx_universe": list(DEFAULT_PIP_DEFINITIONS.keys()),
             "timeframes": ["5m", "15m", "1h", "4h", "1d"],
             "default_timeframe": "15m",
-            "data_source_priority": ["oanda", "yahoo"],
+            "data_source_priority": ["yahoo"],
             "pip_definitions": DEFAULT_PIP_DEFINITIONS,
             "database": {"backend": "sqlite", "database_url": "", "db_path": "data/monitoring.db"},
             "initial_capital": 100000.0,
@@ -319,8 +319,6 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]
 
     # Apply environment variable overrides
     env_map = {
-        "OANDA_API_KEY": "oanda_api_key",
-        "OANDA_ACCOUNT_ID": "oanda_account_id",
         "LOG_LEVEL": "log_level",
     }
     for env_key, cfg_key in env_map.items():

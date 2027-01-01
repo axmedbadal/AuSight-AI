@@ -76,8 +76,6 @@ jobs:
       # provisioned for integration/migration checks and parity with production.
       DB_BACKEND: sqlite
       DATABASE_URL: ""
-      OANDA_API_KEY: dummy-ci-oanda-key
-      OANDA_ACCOUNT_ID: "001-001-00000000-001"
       AUSIGHT_SECRET_KEY: ci-test-secret
       LOG_LEVEL: INFO
     steps:

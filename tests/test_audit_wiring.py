@@ -233,26 +233,18 @@ def test_sentiment_rss_fetch_uses_configured_timeout(app_config: dict) -> None:
     assert kwargs["timeout"] == 15.0
 
 
-def test_collector_rejects_empty_provider_data_and_fails_over(app_config: dict) -> None:
+def test_collector_rejects_empty_provider_data_and_fails(app_config: dict) -> None:
     from feed_health import FeedState
 
     collector = DataCollector(app_config)
-    collector.priority = ["yahoo", "oanda"]
-    empty = pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
-    good = DataCollector.generate_synthetic_ohlcv("EUR_USD", "15m", bars=5)
-    collector._fetch_yahoo = lambda *_a: (empty, 1.0)  # type: ignore[method-assign]
-    collector._fetch_oanda = lambda *_a: (good, 1.5)  # type: ignore[method-assign]
-    for src in collector.priority:
-        collector.health.register(src)
-
-    res = collector.collect_ohlcv("EUR_USD", timeframe="15m", count=5)
-    assert res.source == "oanda"
-    assert len(res.data) == 5
-    assert collector.health.get_state("yahoo") == FeedState.DEGRADED
-
     collector.priority = ["yahoo"]
-    with pytest.raises(RuntimeError, match="empty OHLCV"):
+    empty = pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+    collector._fetch_yahoo = lambda *_a: (empty, 1.0)  # type: ignore[method-assign]
+    collector.health.register("yahoo")
+
+    with pytest.raises(RuntimeError, match="All data sources failed"):
         collector.collect_ohlcv("EUR_USD", timeframe="15m", count=5)
+    assert collector.health.get_state("yahoo") == FeedState.DEGRADED
 
 
 def test_triple_barrier_labels_short_side_inverted() -> None:

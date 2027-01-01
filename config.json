@@ -1,6 +1,4 @@
 {
-  "oanda_api_key": "",
-  "oanda_account_id": "",
   "data_dir": "data",
   "logs_dir": "logs",
   "models_dir": "models",
@@ -8,6 +6,8 @@
   "log_level": "INFO",
   "max_concurrent_requests": 5,
   "retry_attempts": 3,
+  "retry_backoff_base": 1.0,
+  "request_cache_ttl_seconds": 60,
   "database": {
     "backend": "sqlite",
     "database_url": "",
@@ -22,7 +22,7 @@
   "mtf_min_agreement": 2,
   "signal_timeframe": "5m",
   "min_confidence": 0.5,
-  "data_source_priority": ["yahoo", "alpha_vantage"],
+  "data_source_priority": ["binance", "yahoo"],
   "pip_definitions": {
     "XAU_USD": { "pip_size": 0.1,    "pip_value_usd_per_lot": 10.0, "lot_size": 100,    "default_spread_pips": 2.0 },
     "EUR_USD": { "pip_size": 0.0001, "pip_value_usd_per_lot": 10.0, "lot_size": 100000, "default_spread_pips": 0.8 },
@@ -141,5 +141,8 @@
   "commission_bps": 0.2,
   "trail_activation_pct": 0.004,
   "trail_distance_pct": 0.007,
-  "max_hold_minutes": 240
+  "max_hold_minutes": 240,
+  "signal_quality": {
+    "ev_edge_margin": 0.10
+  }
 }

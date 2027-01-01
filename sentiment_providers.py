@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any
 
 import feedparser
@@ -18,6 +21,10 @@ logger = logging.getLogger(__name__)
 _MAX_FEED_BYTES = 5 * 1024 * 1024
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
+
+_MAX_RETRIES = 2
+_RETRY_BACKOFF_SECONDS = 1.5
+_CACHE_MAX_AGE_SECONDS = 4 * 60 * 60  # cached headlines remain usable for 4 hours
 
 _PUBLISHED_FORMATS = (
     "%Y-%m-%dT%H:%M:%S",
@@ -145,6 +152,91 @@ class NewsItem:
     url: str = ""
 
 
+def _cache_path(config: dict[str, Any] | None) -> Path:
+    data_dir = (config or {}).get("data_dir", "data")
+    return Path(data_dir) / "sentiment_cache.json"
+
+
+class SentimentFeedCache:
+    """Persistent, timestamped cache of the last successful per-provider headlines.
+
+    Used only as a graceful degradation layer: when every live provider fails
+    (rate-limit, network, 429), the most recent cached headlines are served so
+    sentiment analysis is not reduced to an empty vector.
+    """
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        self.path = _cache_path(config)
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            if not self.path.exists():
+                return
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self._entries = raw
+        except Exception as exc:
+            logger.warning("Sentiment cache load failed (%s); starting empty", exc)
+            self._entries = {}
+
+    def _persist(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self._entries, default=str), encoding="utf-8")
+        except Exception as exc:
+            logger.warning("Sentiment cache persist failed: %s", exc)
+
+    def get(self, provider_name: str, max_age_seconds: int = _CACHE_MAX_AGE_SECONDS) -> list[NewsItem]:
+        entry = self._entries.get(provider_name)
+        if not entry:
+            return []
+        fetched_at = entry.get("fetched_at")
+        if fetched_at is None:
+            return []
+        try:
+            fetched = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
+            if fetched.tzinfo is None:
+                fetched = fetched.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError):
+            return []
+        if (datetime.now(timezone.utc) - fetched).total_seconds() > max_age_seconds:
+            return []
+        items_raw = entry.get("items") or []
+        items: list[NewsItem] = []
+        for it in items_raw:
+            try:
+                items.append(
+                    NewsItem(
+                        title=str(it.get("title", "")),
+                        summary=str(it.get("summary", "")),
+                        source=str(it.get("source", provider_name)),
+                        published_utc=datetime.fromisoformat(str(it.get("published_utc"))),
+                        url=str(it.get("url", "")),
+                    )
+                )
+            except Exception:
+                continue
+        return items
+
+    def store(self, provider_name: str, items: list[NewsItem]) -> None:
+        self._entries[provider_name] = {
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "items": [
+                {
+                    "title": it.title,
+                    "summary": it.summary,
+                    "source": it.source,
+                    "published_utc": it.published_utc.isoformat(),
+                    "url": it.url,
+                }
+                for it in items
+            ],
+        }
+        self._persist()
+
+
 class SentimentProviderManager:
     """Fetches forex & gold headlines across free RSS feeds."""
 
@@ -156,13 +248,13 @@ class SentimentProviderManager:
         self.config = config or {}
         self.providers_cfg: dict[str, Any] = self.config.get("sentiment_providers", {})
         self.session = session or requests.Session()
+        self.cache = SentimentFeedCache(self.config)
 
     def _is_enabled(self, name: str, default: bool = True) -> bool:
         cfg = self.providers_cfg.get(name, {})
         return bool(cfg.get("enabled", default))
 
-    def fetch_rss(self, provider_name: str, limit: int = 20) -> list[NewsItem]:
-        """Fetch and parse a single RSS provider with schema-drift tolerance."""
+    def _fetch_once(self, provider_name: str, limit: int = 20) -> list[NewsItem]:
         url = RSS_FEEDS.get(provider_name)
         if not url or not self._is_enabled(provider_name):
             return []
@@ -180,12 +272,6 @@ class SentimentProviderManager:
                 logger.warning("RSS provider %s payload exceeds %d bytes; skipping", provider_name, _MAX_FEED_BYTES)
                 return []
             parsed = feedparser.parse(content)
-            if getattr(parsed, "bozo", False):
-                logger.warning(
-                    "RSS provider %s returned malformed feed (%s); attempting lenient parse",
-                    provider_name,
-                    getattr(parsed, "bozo_exception", "unknown"),
-                )
             entries = getattr(parsed, "entries", None)
             if not isinstance(entries, (list, tuple)):
                 return []
@@ -200,8 +286,37 @@ class SentimentProviderManager:
             logger.warning("RSS provider %s failed: %s", provider_name, exc)
             return []
 
+    def fetch_rss(self, provider_name: str, limit: int = 20) -> list[NewsItem]:
+        """Fetch and parse a single RSS provider with retry, cache, and fallback."""
+        items = self._fetch_once(provider_name, limit=limit)
+        if items:
+            try:
+                self.cache.store(provider_name, items)
+            except Exception:
+                pass
+            return items
+        # Transient failure: retry once after a short backoff.
+        for attempt in range(1, _MAX_RETRIES + 1):
+            time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+            items = self._fetch_once(provider_name, limit=limit)
+            if items:
+                try:
+                    self.cache.store(provider_name, items)
+                except Exception:
+                    pass
+                return items
+        # All live attempts failed: degrade to cached headlines if available.
+        cached = self.cache.get(provider_name)
+        if cached:
+            logger.info("RSS provider %s unavailable; serving %d cached headlines", provider_name, len(cached))
+        return cached
+
     def fetch_all(self, limit_per_provider: int = 15) -> list[NewsItem]:
-        """Collect headlines from all enabled providers ordered by priority."""
+        """Collect headlines from all enabled providers ordered by priority.
+
+        Falls back to the persistent cache for any provider that is completely
+        unavailable, so transient outages do not wipe sentiment signal.
+        """
         ordered = sorted(
             RSS_FEEDS.keys(),
             key=lambda k: int(self.providers_cfg.get(k, {}).get("priority", 5)),

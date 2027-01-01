@@ -8,7 +8,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pytest
 
 from ausight_ai.core.config import get_currency_converter, load_fx_rates_cache
@@ -18,7 +17,6 @@ from scripts import (
     refresh_fx_rates,
     retrain_models,
     validate_agents,
-    verify_oanda_practice,
     verify_timescaledb,
 )
 
@@ -130,117 +128,6 @@ def test_refresh_fx_rates_all_fail_keeps_existing_cache(
     monkeypatch.setattr(refresh_fx_rates, "run_refresh", fail_run)
     assert refresh_fx_rates.main(["--config", "config.json", "--output", str(out)]) == 1
     assert "[FX] refresh failed" in capsys.readouterr().out
-
-
-# ------------------------------------------------------------------ OANDA verifier
-def test_verify_oanda_requires_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(verify_oanda_practice, "load_config", lambda path: {"oanda_api_key": "", "oanda_account_id": ""})
-    with pytest.raises(RuntimeError, match="credentials"):
-        verify_oanda_practice.verify_practice_connectivity({"fx_universe": ["XAU_USD"]})
-    assert verify_oanda_practice.main(["--config", "missing.json"]) == 1
-
-
-def test_verify_oanda_candles_and_stream_with_mocks(
-    monkeypatch: pytest.MonkeyPatch, app_config: dict[str, Any]
-) -> None:
-    df = DataCollector.generate_synthetic_ohlcv("XAU_USD", "15m", bars=12, seed=3)
-    calls: list[tuple[str, str, int]] = []
-
-    def fake_fetch(self: DataCollector, symbol: str, timeframe: str, count: int) -> tuple[pd.DataFrame, float]:
-        calls.append((symbol, timeframe, count))
-        return df.copy(), 1.5
-
-    stream_calls: list[tuple[str, str, str]] = []
-
-    def fake_stream(account_id: str, api_key: str, instrument: str, timeout: float = 10.0, session: Any = None) -> dict[str, Any]:
-        stream_calls.append((account_id, api_key, instrument))
-        return {"symbol": instrument, "bid": 2650.0, "ask": 2650.5, "mid": 2650.25, "spread_bps": 1.88, "timestamp": "2026-12-24T00:00:00+00:00"}
-
-    monkeypatch.setattr(DataCollector, "_fetch_oanda", fake_fetch)
-    monkeypatch.setattr(verify_oanda_practice, "read_practice_stream_tick", fake_stream)
-
-    cfg = copy.deepcopy(app_config)
-    cfg["oanda_api_key"] = "practice-token"
-    cfg["oanda_account_id"] = "001-001-1234567-001"
-    cfg["fx_universe"] = ["XAU_USD", "EUR_USD"]
-    report = verify_oanda_practice.verify_practice_connectivity(cfg, timeframe="15m", count=7, timeout=3.0)
-    assert report["ok"] is True
-    assert report["failures"] == []
-    assert set(report["candles"]) == {"XAU_USD", "EUR_USD"}
-    assert report["candles"]["XAU_USD"]["bars"] == 12
-    assert report["candles"]["XAU_USD"]["spread_bps"] == pytest.approx(1.5)
-    assert calls == [("XAU_USD", "15m", 7), ("EUR_USD", "15m", 7)]
-    assert stream_calls == [("001-001-1234567-001", "practice-token", "XAU_USD")]
-
-
-def test_verify_oanda_reports_symbol_failure(monkeypatch: pytest.MonkeyPatch, app_config: dict[str, Any]) -> None:
-    def fake_fetch(self: DataCollector, symbol: str, timeframe: str, count: int) -> tuple[pd.DataFrame, float]:
-        if symbol == "EUR_USD":
-            raise RuntimeError("no candles")
-        return DataCollector.generate_synthetic_ohlcv(symbol, "15m", bars=10, seed=1), 1.0
-
-    monkeypatch.setattr(DataCollector, "_fetch_oanda", fake_fetch)
-    cfg = copy.deepcopy(app_config)
-    cfg["oanda_api_key"] = "practice-token"
-    cfg["oanda_account_id"] = "001-001-1234567-001"
-    cfg["fx_universe"] = ["XAU_USD", "EUR_USD"]
-    report = verify_oanda_practice.verify_practice_connectivity(cfg, count=2, include_stream=False)
-    assert report["ok"] is False
-    assert any("EUR_USD" in f for f in report["failures"])
-
-
-def test_read_practice_stream_tick_parses_first_price_tick() -> None:
-    price_line = json.dumps(
-        {
-            "type": "PRICE",
-            "instrument": "XAU_USD",
-            "time": "2026-12-24T01:02:03.123456789Z",
-            "bids": [{"price": "2650.10"}],
-            "asks": [{"price": "2650.60"}],
-        }
-    )
-
-    class _Resp:
-        def __init__(self, lines: list[str]) -> None:
-            self._lines = lines
-            self.closed = False
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def iter_lines(self, decode_unicode: bool = True) -> Any:
-            return iter(self._lines)
-
-        def close(self) -> None:
-            self.closed = True
-
-    class _Session:
-        def __init__(self, resp: _Resp) -> None:
-            self.resp = resp
-            self.calls: list[dict[str, Any]] = []
-
-        def get(self, url: str, **kwargs: Any) -> _Resp:
-            self.calls.append({"url": url, **kwargs})
-            return self.resp
-
-    resp = _Resp([json.dumps({"type": "HEARTBEAT"}), price_line])
-    sess = _Session(resp)
-    tick = verify_oanda_practice.read_practice_stream_tick(
-        "acct-1", "practice-token", "XAU_USD", timeout=2.0, session=sess  # type: ignore[arg-type]
-    )
-    assert tick["symbol"] == "XAU_USD"
-    assert tick["bid"] == pytest.approx(2650.10)
-    assert tick["ask"] == pytest.approx(2650.60)
-    assert sess.calls[0]["url"] == "https://stream-fxpractice.oanda.com/v3/accounts/acct-1/pricing/stream"
-    assert sess.calls[0]["params"] == {"instruments": "XAU_USD"}
-    assert sess.calls[0]["headers"]["Authorization"] == "Bearer practice-token"
-    assert resp.closed is True
-
-    empty_resp = _Resp([json.dumps({"type": "HEARTBEAT"})])
-    with pytest.raises(RuntimeError, match="No PRICE tick"):
-        verify_oanda_practice.read_practice_stream_tick(
-            "acct-1", "practice-token", "XAU_USD", timeout=1.0, session=_Session(empty_resp)  # type: ignore[arg-type]
-        )
 
 
 # ------------------------------------------------------------------ model retraining script

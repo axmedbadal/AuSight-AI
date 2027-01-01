@@ -1,4 +1,4 @@
-"""Tests for SignalIntegrityGate (8 checks + FX blackouts), RiskManager, and CircuitBreakers."""
+"""Tests for SignalIntegrityGate (9 checks + FX blackouts), RiskManager, and CircuitBreakers."""
 
 from __future__ import annotations
 
@@ -41,13 +41,13 @@ def _passing_inputs(df: pd.DataFrame, now_utc: datetime | None = None):
     return sig, frame, ctx
 
 
-def test_gate_passes_when_all_8_checks_satisfied(app_config: dict, sample_ohlcv: pd.DataFrame) -> None:
+def test_gate_passes_when_all_9_checks_satisfied(app_config: dict, sample_ohlcv: pd.DataFrame) -> None:
     gate = SignalIntegrityGate(app_config)
     gate.calendar.clear_events()
     sig, df, ctx = _passing_inputs(sample_ohlcv)
     res = gate.evaluate(sig, df, ctx)
     assert res.passed is True
-    assert len(res.checks_passed) == 8
+    assert len(res.checks_passed) == 9
     assert res.checks_failed == []
 
 

@@ -109,7 +109,7 @@ def test_save_candles_upserts_and_dedupes(app_config: dict[str, Any]) -> None:
 
     updated = df.copy()
     updated["close"] = updated["close"] + 0.25
-    assert db.save_candles("XAU_USD", "15m", updated, "oanda") == 10
+    assert db.save_candles("XAU_USD", "15m", updated, "yahoo") == 10
     assert db.count_candles("XAU_USD", "15m") == 10
 
     with sqlite3.connect(app_config["database"]["db_path"]) as conn:
@@ -118,7 +118,7 @@ def test_save_candles_upserts_and_dedupes(app_config: dict[str, Any]) -> None:
             ("XAU_USD", "15m"),
         ).fetchone()[0]
         source_count = conn.execute(
-            "SELECT COUNT(*) FROM candles WHERE source = 'oanda'"
+            "SELECT COUNT(*) FROM candles WHERE source = 'yahoo'"
         ).fetchone()[0]
         latest_close = conn.execute(
             "SELECT close FROM candles WHERE timestamp = (SELECT MAX(timestamp) FROM candles)"

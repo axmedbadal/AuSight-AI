@@ -57,8 +57,6 @@ def test_pip_definitions_and_conversions(symbol: str, pip_size: float, lot_size:
 @pytest.mark.parametrize(
     "env_key,env_val,cfg_key",
     [
-        ("OANDA_API_KEY", "test-oanda-key", "oanda_api_key"),
-        ("OANDA_ACCOUNT_ID", "001-001-999", "oanda_account_id"),
         ("LOG_LEVEL", "DEBUG", "log_level"),
     ],
 )
@@ -78,9 +76,9 @@ def test_db_backend_defaults_to_sqlite_when_no_url(monkeypatch: pytest.MonkeyPat
 
 def test_config_is_free_only_without_paid_provider_keys() -> None:
     cfg = load_config("config.json")
-    assert cfg["data_source_priority"] == ["yahoo", "alpha_vantage"]
+    assert cfg["data_source_priority"] == ["binance", "yahoo"]
     assert "oanda" not in cfg["data_source_priority"]
-    assert {k for k in cfg if "api_key" in k} == {"oanda_api_key"}
+    assert {k for k in cfg if "api_key" in k} == set()
     assert set(cfg["sentiment_providers"]) == {
         "fxstreet_rss",
         "investing_rss",
